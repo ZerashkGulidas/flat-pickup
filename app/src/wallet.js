@@ -1,0 +1,136 @@
+// 브라우저 패스키 지갑(손님·가게 공용). 키는 기기의 패스키 저장소(구글 비밀번호 관리자·iCloud 키체인)에 있고
+// 이 파일은 공개키와 PRF 비밀값만 기기에 기억한다. 서버에 아무것도 보내지 않는다(명세 5.4).
+//
+// PRF 비밀값(root): 패스키의 PRF 확장으로 얻는 32바이트. 같은 패스키면 어느 기기에서든 같다.
+// - 손님: 배달 코드 = keccak256(root, 몇 번째 주문인지). 기기를 바꿔도 코드를 다시 볼 수 있다(명세 2.4).
+// - 가게: 주문 봉인을 푸는 X25519 키의 씨앗(명세 2.3).
+// PRF를 지원하지 않는 기기는 무작위 값을 기기에 저장한다(기기를 바꾸면 이어서 쓸 수 없다).
+import { createWebAuthnCredential, toWebAuthnAccount } from 'viem/account-abstraction';
+import { keccak256, concat, toHex, bytesToHex, encodeFunctionData } from 'viem';
+import { p256 } from '@noble/curves/p256';
+import { sha256 } from '@noble/hashes/sha256';
+import { toZeroAccount, sendCalls, gasFundPaymaster, zeroBundlerClient, splitPublicKey } from '../../core/account.mjs';
+import { factoryAbi } from '../../core/abi.mjs';
+
+const enc = new TextEncoder();
+const b64urlToBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+const rand = (n) => crypto.getRandomValues(new Uint8Array(n));
+
+// rpName: 패스키 창에 보이는 이름(미러의 brand.json, 명세 7.6). PRF 꼬리표는 이름과 무관한 고정값이라 이름을 바꿔도 같은 패스키는 같은 씨앗을 낸다.
+export function walletStore(role, { rpName = location.hostname } = {}) {
+  const key = `zo.wallet.${role}.v1`;
+  const prfInput = sha256(enc.encode(`direct-order/${role}/root/v1`));
+
+  const load = () => { try { return JSON.parse(localStorage.getItem(key)); } catch { return null; } };
+  const save = (w) => localStorage.setItem(key, JSON.stringify(w));
+
+  /** PRF를 요청하며 패스키로 한 번 인증한다. 공개키를 모를 때(새 기기)도 쓴다. */
+  async function assertWithPrf(credentialId) {
+    const cred = await navigator.credentials.get({
+      publicKey: {
+        challenge: rand(32), rpId: location.hostname, userVerification: 'required',
+        allowCredentials: credentialId ? [{ type: 'public-key', id: b64urlToBytes(credentialId) }] : [],
+        extensions: { prf: { eval: { first: prfInput } } },
+      },
+    });
+    const prf = cred.getClientExtensionResults?.()?.prf?.results?.first;
+    return { cred, root: prf ? keccak256(new Uint8Array(prf)) : null };
+  }
+
+  /** 새 패스키를 만든다. PRF는 만든 뒤 한 번 더 인증해 얻는다(설정 때 한 번만). */
+  async function create(label) {
+    const c = await createWebAuthnCredential({
+      name: label, rp: { id: location.hostname, name: (typeof rpName === 'function' ? rpName() : rpName) || location.hostname },
+      user: { id: rand(16), name: label, displayName: label },
+      extensions: { prf: {} },
+    });
+    let root = null;
+    let rootSource = 'local';
+    try {
+      const r = await assertWithPrf(c.id);
+      if (r.root) { root = r.root; rootSource = 'prf'; }
+    } catch {}
+    if (!root) root = bytesToHex(rand(32));
+    const w = { id: c.id, publicKey: c.publicKey, root, rootSource };
+    save(w);
+    return w;
+  }
+
+  /**
+   * 이 기기에 지갑 기록이 없을 때 기존 패스키로 불러온다(패스키 동기화로 새 기기에 온 경우).
+   * 인증 응답에는 공개키가 없어서 서명에서 공개키 후보 둘을 복원하고, 체인에 계정이 있는 쪽을 고른다.
+   */
+  async function recover(readFactoryAddress, hasCode) {
+    const { cred, root } = await assertWithPrf(null);
+    const r = cred.response;
+    const authData = new Uint8Array(r.authenticatorData);
+    const msg = sha256(concatBytes(authData, sha256(new Uint8Array(r.clientDataJSON))));
+    const sig = p256.Signature.fromDER(new Uint8Array(r.signature));
+    for (const bit of [0, 1]) {
+      const pub = sig.addRecoveryBit(bit).recoverPublicKey(msg).toRawBytes(false);
+      const publicKey = bytesToHex(pub);
+      const [qx, qy] = splitPublicKey(publicKey);
+      const addr = await readFactoryAddress(qx, qy);
+      if (await hasCode(addr)) {
+        const w = { id: cred.id, publicKey, root: root ?? bytesToHex(rand(32)), rootSource: root ? 'prf' : 'local' };
+        save(w);
+        return w;
+      }
+    }
+    throw new Error('이 패스키로 만든 계정을 찾지 못했습니다. 주문한 적이 없다면 새로 만드세요.');
+  }
+
+  function forget() { localStorage.removeItem(key); }
+
+  return { load, create, recover, forget };
+}
+
+function concatBytes(a, b) {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a, 0);
+  out.set(b, a.length);
+  return out;
+}
+
+/** 지갑 기록으로 스마트 계정과 보내기 함수를 만든다. 번들러는 설정의 목록을 차례로 시도한다. */
+export async function connect(config, reader, w) {
+  const owner = toWebAuthnAccount({ credential: { id: w.id, publicKey: w.publicKey }, rpId: location.hostname });
+  const account = await toZeroAccount({ client: reader.pub, owner, factory: config.factory, entryPointAddress: config.entryPoint });
+  const paymaster = gasFundPaymaster(config.gasFund);
+  async function send(calls) {
+    let lastErr;
+    for (const url of config.bundlers) {
+      try {
+        const bundler = await zeroBundlerClient({ client: reader.pub, url });
+        const { receipt } = await sendCalls(bundler, account, calls, { paymaster });
+        if (!receipt.success) throw new Error('체인에서 실행이 실패했습니다');
+        return receipt;
+      } catch (e) {
+        lastErr = e;
+        if (/NotAllowedError|AbortError|Failed to request credential/.test(String(e?.cause ?? e))) throw new Error('패스키 인증이 취소됐습니다');
+      }
+    }
+    throw friendly(lastErr);
+  }
+  return { account, address: account.address, send };
+}
+
+export const readFactoryAddressWith = (reader, config) => (qx, qy) =>
+  reader.pub.readContract({ address: config.factory, abi: factoryAbi, functionName: 'getAddress', args: [qx, qy] });
+
+/** 배달 코드: keccak256(root, 주문 순번). 순번은 이 계정이 낸 주문 목록에서의 위치다. */
+export function deliveryCode(root, index) {
+  return keccak256(concat([root, toHex(BigInt(index), { size: 32 })]));
+}
+
+function friendly(e) {
+  const m = String(e?.shortMessage || e?.message || e);
+  if (/AA32/.test(m)) return new Error('가스 기금의 오늘 한도가 찼습니다. 내일 다시 시도하거나 매장에 직접 주문하세요.');
+  if (/AA33|NotSponsored/.test(m)) return new Error('가스 기금이 이 작업을 대신 내지 않습니다.');
+  if (/StaleMenu/.test(m)) return new Error('그 사이 메뉴나 가격이 바뀌었습니다. 화면을 새로 고쳐 다시 확인하세요.');
+  if (/OrdersClosed/.test(m)) return new Error('이 배포는 새 주문을 더 받지 않습니다.');
+  if (/StoreInactive/.test(m)) return new Error('가게가 지금 주문을 받지 않습니다.');
+  return new Error(m.length > 300 ? m.slice(0, 300) + '…' : m);
+}
+
+export { encodeFunctionData };

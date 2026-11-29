@@ -1,0 +1,32 @@
+{
+  "note": "손님 지침 파일의 SHA-256 목록(명세 7.4). 지침이 바뀔 때마다 한 줄씩 더하고 지우지 않는다. 가게 미러가 빌드 때 이 목록을 /guide-fingerprints.json으로 낸다.",
+  "versions": [
+    {
+      "date": "2026-11-29",
+      "chainId": 84532,
+      "registry": "0xc90ebba73187d022b3860613800ea889d6435528",
+      "files": {
+        "instructions.txt": "f9405eb14356c8d551df88f91e719065c78d943927153b36ec6ef69a3c6f87bd",
+        "skill/flat-pickup/SKILL.md": "8c86382e3f22148aca689c12f3cf03f729167f9f5e49b7577f91fd5576ca04aa"
+      }
+    },
+    {
+      "date": "2026-11-29",
+      "chainId": 84532,
+      "registry": "0xc5c5b4d2b234901d0b3adbc5e32f1b81634d25c9",
+      "files": {
+        "instructions.txt": "c3e9807053f579f9209b1695992c93bfcf851d7afef97d50d93161172d4b5a0b",
+        "skill/flat-pickup/SKILL.md": "5698ef79cab3696bdb91de009f210742e2d1f25c60d944713c511aac0f30ec58"
+      }
+    },
+    {
+      "date": "2026-11-29",
+      "chainId": 84532,
+      "registry": "0xc5c5b4d2b234901d0b3adbc5e32f1b81634d25c9",
+      "files": {
+        "instructions.txt": "5689bc8a2388f039a2e993d3f13a7979478369eb730c070c30e2e7f5bea01cf7",
+        "skill/flat-pickup/SKILL.md": "d56736a9eb14d36b0974ef2f7c807f9e9561c9ab8d6278a658e6a92516951f18"
+      }
+    }
+  ]
+}

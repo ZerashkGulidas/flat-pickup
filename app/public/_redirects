@@ -1,0 +1,4 @@
+/s/*  /index.html  200
+/me   /index.html  200
+/store  /store.html  200
+/store/*  /store.html  200

@@ -1,0 +1,47 @@
+{
+  "name": "flat-pickup",
+  "private": true,
+  "version": "0.1.0",
+  "description": "가게가 직접 등록하는 수수료 0% 포장 직주문 프로토콜(리허설)",
+  "type": "module",
+  "license": "Apache-2.0",
+  "scripts": {
+    "compile": "node scripts/compile.mjs",
+    "build:contracts": "node scripts/forge.mjs build",
+    "test:contracts": "node scripts/forge.mjs test",
+    "mvp:local": "node scripts/mvp-local.mjs",
+    "mvp:e2e": "node scripts/mvp-e2e.mjs",
+    "mvp:build": "node scripts/build-app.mjs",
+    "mvp:dev": "node scripts/mvp-dev.mjs",
+    "mvp:browser": "node scripts/mvp-browser.mjs",
+    "mvp:browser-store": "node scripts/mvp-browser-store.mjs",
+    "mvp:agent": "node scripts/mvp-agent.mjs",
+    "mvp:mirror": "node scripts/mvp-mirror.mjs",
+    "mirror:build": "node scripts/build-mirror.mjs",
+    "site:check": "node site/bot-check.mjs",
+    "guide:verify": "node site/verify-guide.mjs",
+    "mvp:card": "node scripts/mvp-card.mjs",
+    "page:verify": "node site/verify-page.mjs",
+    "mvp:test": "node scripts/forge.mjs test && node scripts/mvp-e2e.mjs && node scripts/mvp-browser.mjs && node scripts/mvp-browser-store.mjs && node scripts/mvp-agent.mjs && node scripts/mvp-card.mjs && node scripts/mvp-mirror.mjs",
+    "guide:build": "node site/build.mjs --guide-only"
+  },
+  "devDependencies": {
+    "@account-abstraction/contracts": "^0.8.0",
+    "@foundry-rs/anvil": "1.7.1",
+    "@foundry-rs/forge": "1.7.1",
+    "@modelcontextprotocol/ext-apps": "^2.0.4",
+    "@openzeppelin/contracts": "^5.6.1",
+    "esbuild": "^0.28.2",
+    "solc": "0.8.30"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "libsodium-wrappers": "^0.8.4",
+    "qrcode": "^1.5.4",
+    "viem": "^2.58.7",
+    "zod": "^4.6.7"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

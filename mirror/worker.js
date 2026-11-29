@@ -1,0 +1,138 @@
+// 가게 미러의 함수(Cloudflare Pages "_worker.js" 방식). 정적 파일은 그대로 내고 아래 경로만 처리한다. 상태를 저장하지 않는다.
+// - GET  /s/(번호)/             : 가게 페이지(S1). 체인에서 읽어 서버가 HTML로 그리고, 주문 페이지 앱(order.js)이 그 위에서 이어 받는다(명세 5.1·7.2)
+// - GET  /s/(번호)              : /s/(번호)/로 308
+// - GET  /s/(번호)/sitemap.xml  : 가게별 sitemap(명세 7.3). 미러 전체 sitemap은 두지 않는다
+// - GET  /s/(번호)/agent.txt    : 에이전트가 읽는 가게 글 판
+// - POST /mcp                   : 원격 MCP(Claude·제미나이 커넥터 주소). 대화 안 카드(/card.html)를 MCP 자원으로 낸다
+// - /s/*, /me, /store*          : 주문 페이지·가게 웹앱(한 페이지 앱)으로 보냄
+// 이 미러는 mirror.json의 stores(없으면 storeId)에 적은 가게만 다룬다(명세 7.2 가게별 미러). 다른 가게번호는 /s 경로든 /mcp든 404·오류다.
+// 체인은 /mirror.json의 공개 RPC로 읽는다. 이름(검색 고유어)은 /brand.json에서 읽는다(명세 7.6, 빌드가 고른 이름 묶음을 복사).
+// 코드에는 이름을 적지 않는다. 같은 코드를 다른 이름으로 띄워 시험한다(리허설, 작업기록 3.50).
+import { makeReader } from '../core/chain.mjs';
+import { makeMcpHandler, agentText, conditionsText } from '../core/agent.mjs';
+import { conditionNotes, paymentChoices, servesStore, declaredMirror } from '../core/order.mjs';
+import { renderStoreAppPage, storeSitemap } from '../site/render.mjs';
+import { alertPending } from '../core/alert.mjs';
+
+const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, mcp-protocol-version, mcp-session-id', 'access-control-allow-methods': 'POST, OPTIONS' };
+const RENDER_HEADER = 'x-mirror-render';
+const HTML = 'text/html; charset=utf-8';
+
+// 설정과 이름은 요청끼리 나눠 써도 되는 글 자료라 한 번만 읽는다. 체인 읽기(reader)는 요청마다 새로 만든다(chain.mjs의 batch 설명).
+const loaded = {};
+async function asset(request, env, p) {
+  if (!loaded[p]) {
+    const r = await env.ASSETS.fetch(new URL(p, request.url));
+    if (!r.ok) throw new Error(`이 미러에 ${p}가 없습니다`);
+    loaded[p] = await r.json();
+  }
+  return loaded[p];
+}
+async function ctx(request, env) {
+  const [config, brand] = await Promise.all([asset(request, env, '/mirror.json'), asset(request, env, '/brand.json')]);
+  return { config, brand, reader: makeReader(config, { batch: true }), origin: new URL(request.url).origin };
+}
+
+/** 한국 시간 ISO 글("2026-11-28T12:00:00+09:00"). 렌더러가 글자만 잘라 쓴다. */
+function kstIso(sec) {
+  return new Date((Number(sec) + 9 * 3600) * 1000).toISOString().slice(0, 19) + '+09:00';
+}
+
+/** 체인에서 읽은 가게(core/chain.mjs readStore)를 렌더러가 받는 모양으로. */
+function pageStore(raw, { config, origin, brand }, now) {
+  return {
+    ...raw,
+    test: false,
+    asOf: kstIso(now),
+    chain: { chainId: config.chainId, registry: config.registry },
+    payments: paymentChoices(raw).map(([, label]) => label),
+    conditions: [...conditionsText(raw.params, brand), ...conditionNotes(raw.params)],
+    links: { agentTxt: `${origin}/s/${raw.storeId}/agent.txt`, mcp: `${origin}/mcp` },
+    // 보안 칸(작업기록 3.40): 이 주소가 가게가 적은 주소인가, 바뀔 예정인 칸이 있나
+    declared: declaredMirror(raw.menu, origin),
+    securityPending: raw.security?.pendingAt ? { at: kstIso(raw.security.pendingAt), changed: raw.security.changed } : null,
+    pageHash: raw.pageHash || null,
+  };
+}
+
+const notFound = (what) => new Response(
+  `<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="robots" content="noindex"><title>없는 주소</title><p>${what} 이 미러에는 가게 목록이 없습니다. 가게의 QR이나 링크로 들어오세요.</p></html>`,
+  { status: 404, headers: { 'content-type': HTML } },
+);
+
+/** 체인 읽기가 실패했을 때: 없는 가게면 404, 그 밖(RPC 장애 등)이면 null(→ 503). */
+async function missingStore(reader, id) {
+  try { return !(await reader.storeExists(id)); } catch { return false; }
+}
+
+// 체인을 못 읽으면 503으로 잠시 뒤 다시 오라고 알린다(검색엔진은 503을 색인하지 않는다). 사람에게는 앱 껍데기를 그대로 준다.
+// 앱은 브라우저에서 RPC를 직접 읽으므로 미러 함수 쪽 RPC만 막힌 경우에는 화면이 뜬다. 껍데기의 noindex는 빼고 낸다.
+async function unavailable(request, env) {
+  const shell = await env.ASSETS.fetch(new URL('/', request.url));
+  const body = (await shell.text()).replace('<meta name="robots" content="noindex">', '');
+  return new Response(body, { status: 503, headers: { 'content-type': HTML, 'retry-after': '120', 'cache-control': 'no-store' } });
+}
+
+const notServed = (sub) => (sub === 'agent.txt'
+  ? new Response('이 미러가 다루지 않는 가게입니다', { status: 404 })
+  : notFound('이 미러가 다루지 않는 가게입니다.'));
+
+// 가게 감시 ①(작업기록 3.45): 가게 페이지·글 판을 그리며 대기 중인 보안 칸·암호화 키 변경을 보면, 지금 적용 중인 알림 칸으로
+// 사장에게 하루 한 번 알린다(core/alert.mjs). 응답은 기다리지 않는다.
+function watch(raw, origin, exec, brand) {
+  const p = alertPending(raw, { origin, brand }).catch(() => {});
+  if (exec?.waitUntil) exec.waitUntil(p);
+  return p;
+}
+
+async function storeRoute(request, env, id, sub, exec) {
+  const c = await ctx(request, env);
+  if (!servesStore(c.config, id)) return notServed(sub);
+  try {
+    if (sub === 'agent.txt') {
+      const raw = await c.reader.readStore(id);
+      watch(raw, c.origin, exec, c.brand);
+      return new Response(agentText(raw, c.origin, c.brand), { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=60' } });
+    }
+    if (sub === 'sitemap.xml') {
+      if (!(await c.reader.storeExists(id))) return notFound('없는 가게입니다.');
+      // 체인에 메뉴를 바꾼 시각이 없어 lastmod는 넣지 않는다(틀린 lastmod보다 없는 편이 낫다).
+      return new Response(storeSitemap({ baseUrl: c.origin }, { storeId: id }), { headers: { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600', [RENDER_HEADER]: 'mirror' } });
+    }
+    const [raw, now] = await Promise.all([c.reader.readStore(id), c.reader.now()]);
+    watch(raw, c.origin, exec, c.brand);
+    const html = renderStoreAppPage(c.brand, { baseUrl: c.origin, hostingOperator: c.config.hostingOperator }, pageStore(raw, c, now), { noindex: !!c.config.noindex });
+    return new Response(html, { headers: { 'content-type': HTML, 'cache-control': 'public, max-age=60', [RENDER_HEADER]: 'mirror' } });
+  } catch (e) {
+    if (await missingStore(c.reader, id)) return sub === 'agent.txt' ? new Response('없는 가게입니다', { status: 404 }) : notFound('없는 가게입니다.');
+    if (sub === 'agent.txt') return new Response('체인을 읽지 못했습니다. 잠시 뒤 다시 시도하세요.', { status: 503, headers: { 'retry-after': '120' } });
+    return unavailable(request, env);
+  }
+}
+
+export default {
+  async fetch(request, env, exec) {
+    const url = new URL(request.url);
+    if (url.pathname === '/mcp') {
+      if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+      if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: { allow: 'POST', ...CORS } });
+      const cardHtml = async () => { const r = await env.ASSETS.fetch(new URL('/card.html', request.url)); if (!r.ok) throw new Error('카드 파일이 없습니다'); return r.text(); };
+      const out = await makeMcpHandler({ ...(await ctx(request, env)), cardHtml })(await request.json());
+      if (!out) return new Response(null, { status: 202, headers: CORS });
+      return new Response(JSON.stringify(out), { headers: { 'content-type': 'application/json', ...CORS } });
+    }
+    const s = url.pathname.match(/^\/s\/(\d+)(\/(sitemap\.xml|agent\.txt)?)?$/);
+    if (s && (request.method === 'GET' || request.method === 'HEAD')) {
+      if (!s[2]) return Response.redirect(`${url.origin}${url.pathname}/${url.search}`, 308);
+      return storeRoute(request, env, Number(s[1]), s[3], exec);
+    }
+    const res = await env.ASSETS.fetch(request);
+    if (res.status !== 404) return res;
+    // 껍데기는 /와 /store로 받는다. Pages는 /index.html·/store.html을 확장자 없는 주소로 돌려보낸다(2차).
+    const sp = url.pathname.match(/^\/s\/(\d+)\//);
+    if (sp && !servesStore((await ctx(request, env)).config, Number(sp[1]))) return notServed();
+    if (/^\/(s\/|me$)/.test(url.pathname)) return env.ASSETS.fetch(new URL('/', url));
+    if (/^\/store(\/|$)/.test(url.pathname)) return env.ASSETS.fetch(new URL('/store', url));
+    return res;
+  },
+};
