@@ -72,19 +72,59 @@ function welcome(config, reader) {
 }
 
 // ---------- G1 등록 ----------
-const SAMPLE = {
-  v: 1,
-  seller: { name: '상호 OO점', bizNo: '000-00-00000', mailOrderNo: '제0000-지역-0000호', addr: '주소', tel: '전화' },
-  items: [{ id: 1, name: '메뉴 이름', desc: '', img: '', opt: [] }],
-  optGroups: [],
-  posted: {},
-  prices: { items: { 1: 10000 }, opts: {} },
-};
+// 아이폰은 홈 화면에 추가한 앱(iOS 16.4 이상)에서만 웹 푸시를 받는다. 사장에게 폰 종류를 묻지 않게 가게 웹앱이 알아보고 안내한다(작업기록 3.63).
+function iosInfo() {
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  if (!ios) return null;
+  const m = ua.match(/OS (\d+)_(\d+)/);
+  const ver = m ? Number(m[1]) + Number(m[2]) / 100 : 99;
+  const standalone = navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+  return { ver, standalone };
+}
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+function pushHint() {
+  const ios = iosInfo();
+  if (ios && ios.ver < 16.04) return '<div class="note">이 아이폰(iOS 16.4 미만)은 웹 푸시를 받지 못합니다. 주문은 가게 웹앱을 열어 두고 확인하세요.</div>';
+  if (ios && !ios.standalone) return '<div class="note">아이폰은 홈 화면 앱에서만 알림을 받습니다. 사파리 공유 버튼 → "홈 화면에 추가" → 홈 화면의 아이콘으로 이 화면을 다시 열고 알림을 켜세요. 지금 등록하고 나중에 켜도 됩니다.</div>';
+  if (!pushSupported()) return '<div class="note">이 브라우저는 웹 푸시를 받지 못합니다. 최신 크롬이나 사파리를 쓰세요.</div>';
+  return '';
+}
+
+/** 초안 JSON을 사장이 읽을 표로. 형식이 틀리면 무엇이 틀렸는지. */
+function draftPreview(text) {
+  if (!text.trim()) return '';
+  let d;
+  try { d = JSON.parse(text); } catch { return '<div class="note bad">초안 형식이 맞지 않습니다. AI가 준 한 줄을 그대로 붙여 넣었는지 확인하세요.</div>'; }
+  const items = d.items || [];
+  const groups = new Map((d.optGroups || []).map((g) => [g.id, g]));
+  const price = (id) => d.prices?.items?.[id];
+  const optPrice = (id) => d.prices?.opts?.[id] ?? 0;
+  const missing = items.filter((i) => !(price(i.id) > 0)).map((i) => i.name);
+  const rows = items.map((i) => {
+    const opts = (i.opt || []).map((gid) => groups.get(gid)).filter(Boolean)
+      .map((g) => `${esc(g.name)}: ${g.opts.map((o) => `${esc(o.name)}${optPrice(o.id) ? ` +${won(optPrice(o.id))}` : ''}`).join(', ')}`).join('<br>');
+    const posted = Object.entries(d.posted || {}).map(([ch, m]) => (m[i.id] ? `${esc(ch)} ${won(m[i.id].price)}` : '')).filter(Boolean).join(', ');
+    return `<tr><td>${esc(i.name)}</td><td class="num">${price(i.id) > 0 ? won(price(i.id)) : '<b class="bad">없음</b>'}</td><td class="small">${opts}${posted ? `<div class="muted">게시 가격: ${posted}</div>` : ''}</td></tr>`;
+  }).join('');
+  const s = d.seller || {};
+  const warn = [];
+  if (d.payLink) warn.push(`결제 링크 <code>${esc(d.payLink)}</code>가 들어 있습니다. 가게가 계약한 PG의 링크가 맞는지 확인하세요. 아니면 지우세요.`);
+  if (d.mirrors || d.mirror) warn.push('주문 페이지 주소가 들어 있습니다. 이 미러 주소가 아니면 지우세요.');
+  if (d.notify) warn.push('알림 칸(ntfy)이 들어 있습니다. 직접 정한 것이 아니면 지우세요.');
+  if (missing.length) warn.push(`가격이 없는 메뉴: ${esc(missing.join(', '))}`);
+  return `<div class="card small"><b>${esc(s.name || '(상호 없음)')}</b> ${s.addr ? `· ${esc(s.addr)}` : ''}${s.bizNo ? ` · 사업자 ${esc(s.bizNo)}` : ''}${d.cuisine ? ` · ${esc(d.cuisine)}` : ''}
+    <table>${rows || '<tr><td class="muted">메뉴 없음</td></tr>'}</table>
+    ${warn.map((w) => `<div class="note bad">${w}</div>`).join('')}</div>`;
+}
+
 function registerPage(config, reader, acct, keys) {
   app.innerHTML = `<div class="card"><h1>가게 등록</h1>
-    <p class="muted">등록 도우미(AI)가 만든 초안을 붙여 넣고 확인하세요. 아래 값은 체인에 공개됩니다. 가격 단위는 원입니다.</p>
-    <textarea id="menu" rows="16">${esc(JSON.stringify(SAMPLE, null, 2))}</textarea>
-    <h2>운영 값 (권장값)</h2>
+    <p class="muted">등록 도우미(AI)가 만든 초안(JSON)을 붙여 넣고 아래 미리보기를 확인하세요. 이 값은 체인에 공개됩니다.</p>
+    <p><button class="ghost" id="paste">붙여 넣기</button></p>
+    <textarea id="menu" rows="5" placeholder='AI가 준 초안을 여기에 붙여 넣으세요({"v":1, "seller":…}로 시작하는 한 줄)'></textarea>
+    <div id="preview"></div>
+    <details><summary>운영 값: 권장값 그대로(바꾸려면 누르세요)</summary>
     <div class="row">접수 제한 <input id="acc" type="number" value="${RECOMMENDED.acceptWindow / 60}" min="1" max="30" size="3">분
       준비 시간 <input id="prep" type="number" value="20" min="0" max="180" size="3">분
       찾아갈 기한 <input id="pick" type="number" value="${RECOMMENDED.pickupWindow / 60}" min="30" max="360" size="3">분
@@ -92,9 +132,10 @@ function registerPage(config, reader, acct, keys) {
       첫 주문 노쇼 때 가게 몫 <input id="nsfee" type="number" value="${RECOMMENDED.noShowFeeBps / 100}" min="0" max="50" size="3">%</div>
     <div class="row">결제 <label><input type="checkbox" id="pInStore" checked> 매장 결제</label> <label><input type="checkbox" id="pPg"> PG 선결제(메뉴에 payLink 필요)</label>
       지역 코드 <input id="region" type="number" value="0" size="6"></div>
-    <div class="row"><label><input type="checkbox" id="pFirst"> 처음 주문하는 손님은 선결제만(노쇼가 잦을 때. 나중에 관리 화면에서 바로 켜고 끌 수 있습니다)</label></div>
+    <div class="row"><label><input type="checkbox" id="pFirst"> 처음 주문하는 손님은 선결제만(노쇼가 잦을 때. 나중에 관리 화면에서 바로 켜고 끌 수 있습니다)</label></div></details>
     <h2>새 주문 알림</h2>
-    <p class="muted">이 휴대폰으로 새 주문과 보안 알림을 받습니다(웹 푸시). 아이폰은 홈 화면에 추가한 뒤 그 아이콘으로 열어야 켤 수 있습니다. 나중에 켜도 됩니다.</p>
+    <p class="muted">이 휴대폰으로 새 주문과 보안 알림을 받습니다(웹 푸시). 나중에 켜도 됩니다.</p>
+    ${pushHint()}
     <p><button class="ghost" id="push">이 휴대폰에서 알림 켜기</button> <span id="push-state" class="muted"></span></p>
     <div id="claim" class="note" hidden></div>
     <p><button id="reg">등록하기(패스키 서명)</button></p><div id="err" class="bad"></div>
@@ -113,6 +154,14 @@ function registerPage(config, reader, acct, keys) {
         Cloudflare에서 다른 이름으로 프로젝트를 새로 만들어 같은 묶음을 올리고, 그 주소의 <code>/store</code>에서 다시 시작하세요.`);
     }).catch(() => {});
   }
+  // 초안 미리보기(작업기록 3.63): 사장이 JSON을 읽지 않고 표로 확인한다. 결제 링크처럼 돈이 가는 칸은 따로 경고한다.
+  const showPreview = () => { $('#preview').innerHTML = draftPreview($('#menu').value); };
+  $('#menu').addEventListener('input', showPreview);
+  $('#paste').onclick = async () => {
+    try { $('#menu').value = (await navigator.clipboard.readText()).trim(); showPreview(); }
+    catch { $('#err').textContent = '붙여 넣기를 허용하지 않았습니다. 칸을 길게 눌러 붙여 넣으세요.'; }
+  };
+  if (!pushSupported()) $('#push').disabled = true;
   let pushTarget = null;
   $('#push').onclick = async () => {
     $('#err').textContent = '';

@@ -48,6 +48,10 @@ try {
     prices: { items: { 1: 5000 }, opts: {} },
   };
   await store.fill('#menu', JSON.stringify(draft));
+  // 미리보기 표(작업기록 3.63): 사장이 JSON 대신 표로 확인한다
+  const pv = await store.locator('#preview').textContent();
+  assert.ok(pv.includes('브라우저 분식') && pv.includes('떡볶이') && pv.includes('5,000원'), '초안 미리보기');
+  await store.screenshot({ path: `${shots}/4-store-register-preview.png`, fullPage: true });
   await store.click('#reg');
   await store.waitForSelector('text=가게 번호 2', { timeout: 120000 });
   console.log(`· 가게: 패스키 만들기(만들기 ${atCreate.creates}번, PRF 받으려는 인증 ${atCreate.gets}번) → 등록(가게 2)`);
