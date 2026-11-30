@@ -14,13 +14,26 @@ Flat Pickup is an open-source, zero-commission protocol that lets Korean restaur
 - 결제는 손님이 주문 페이지에서 지문·얼굴 인증으로 직접 승인합니다. 지금은 매장 결제(체인에 돈이 없음)와 가게가 계약한 PG 결제 링크만 씁니다.
 - 프로토콜 수수료는 0%이고, 가스비는 누구나 채울 수 있는 가스 기금이 냅니다.
 
+## 가게를 등록하는 법 (요약)
+
+리허설이므로 실제로 영업하는 가게는 등록하지 마세요. 사장 안내와 등록 도우미는 모두 공개되어 있습니다. 자세한 순서는 [사장 안내](https://zerashkgulidas.github.io/flat-pickup/docs/사장_안내.html)에 있습니다.
+
+1. 준비: PC와 휴대폰, 무료 Cloudflare 계정(실제 가게라면 가게 명의). 선택으로 검색 등록용 구글 계정, 새 주문 알림용 ntfy 앱.
+2. [등록 도우미](https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup-register/SKILL.html)([붙여 넣기용 원문](https://raw.githubusercontent.com/ZerashkGulidas/flat-pickup/main/skills/flat-pickup-register/SKILL.md))를 AI에 넣고 "우리 가게 플랫픽업에 등록해 줘"라고 말합니다. Claude는 설정 → 스킬(또는 프로젝트 지침), ChatGPT는 새 대화에 붙여 넣기, 제미나이는 Gem 지침에 넣습니다. AI 없이 사람이 그대로 따라 해도 됩니다.
+3. AI와 대화하며 메뉴·가격 초안을 만들고 확인합니다.
+4. PC에서 [미러 묶음](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip)을 Cloudflare Pages에 끌어다 놓아 가게 주문 페이지를 올립니다.
+5. 휴대폰으로 그 주소의 `/store`를 열어 패스키를 만들고, 초안을 붙여 넣고, 지문·얼굴 인증 한 번으로 등록합니다. 가입비가 없고 가스비는 가스 기금이 냅니다.
+6. 받은 가게번호를 넣어 주문 페이지를 다시 올립니다. 그 뒤 새 주문 알림(ntfy)과 검색 등록(IndexNow, 구글 Search Console)을 켭니다.
+
 ## 누가 무엇을 읽나
+
+문서 사이트(<https://zerashkgulidas.github.io/flat-pickup/>)와 이 저장소에 같은 문서가 있습니다.
 
 | 누구 | 읽을 것 |
 |---|---|
-| 가게 사장 | [사장 안내](docs/사장_안내.md), AI에 넣을 [등록 도우미](skills/flat-pickup-register/SKILL.md) |
-| 손님 | [손님 안내](docs/손님_안내.md), AI에 넣을 [손님 지침](skills/flat-pickup/SKILL.md)([붙여 넣기용](skills/instructions.txt)) |
-| 개발자 | [개발자 안내](docs/개발자_안내.md) |
+| 가게 사장 | [사장 안내](https://zerashkgulidas.github.io/flat-pickup/docs/사장_안내.html), AI에 넣을 [등록 도우미](https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup-register/SKILL.html) |
+| 손님 | [손님 안내](https://zerashkgulidas.github.io/flat-pickup/docs/손님_안내.html), AI에 넣을 [손님 지침](https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup/SKILL.html)([붙여 넣기용](skills/instructions.txt)) |
+| 개발자 | [개발자 안내](https://zerashkgulidas.github.io/flat-pickup/docs/개발자_안내.html) |
 
 ## 플랫픽업이 하지 않는 일
 
