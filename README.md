@@ -57,9 +57,9 @@ Flat Pickup is an open-source, zero-commission protocol that lets Korean restaur
 | ZeroAccountFactory | `0xa17413a5e0446c96a3091b9e304cca0bd61d920a` |
 | GasFund | `0xa020b58aac20040c359055117d92a7c4c7a90a25` |
 | EntryPoint v0.8 | `0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108` |
-| 미러 묶음 | [release/flat-pickup-mirror.zip](release/flat-pickup-mirror.zip), 주문 페이지 빌드 해시 `0xaea8b517d8abb75ae970183d1395fd239b8b7384dc7948d4974a8373269cf345` |
-| 가게 감시 Worker 묶음 | [release/flat-pickup-watch.zip](release/flat-pickup-watch.zip) |
-| 손님 지침 지문 | [site/guide-fingerprints.json](site/guide-fingerprints.json), 각 가게 미러의 `/guide-fingerprints.json` |
+| 미러 묶음 | [release/flat-pickup-mirror.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip), 주문 페이지 빌드 해시 `0xaea8b517d8abb75ae970183d1395fd239b8b7384dc7948d4974a8373269cf345` |
+| 가게 감시 Worker 묶음 | [release/flat-pickup-watch.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-watch.zip) |
+| 손님 지침 지문 | [site/guide-fingerprints.json](https://github.com/ZerashkGulidas/flat-pickup/blob/main/site/guide-fingerprints.json), 각 가게 미러의 `/guide-fingerprints.json` |
 
 - 컨트랙트에는 관리자 키가 없습니다. 운영 값의 상·하한은 배포 때 정해져 바뀌지 않습니다.
 - 컨트랙트 소스는 `contracts/src`입니다. 컴파일러는 solc 0.8.30, 최적화 200회, EVM cancun입니다.
