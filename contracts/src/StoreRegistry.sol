@@ -51,6 +51,21 @@ contract StoreRegistry {
     }
     mapping(uint64 => PageHash) internal pageHashes;
 
+    /// 미러 주소의 첫 가게(작업기록 3.59·3.62): 미러 주소(origin, 예 "https://name.pages.dev")의 keccak256 → 그 주소를 처음 적은 가게.
+    /// 미러는 설정(mirror.json)에 가게번호가 없으면 이 칸으로 자기 가게를 찾는다(명세 7.2 가게별 미러). 그래서 사장이 가게번호를 넣어
+    /// 미러를 다시 올리는 단계가 없다. 먼저 적은 가게가 남고 바꾸거나 지우는 함수는 없다. 남이 흔한 주소를 미리 적어 두면(선점)
+    /// 가게 웹앱이 등록 전에 이 칸을 보고 다른 이름으로 올리라고 알린다. 설정에 가게번호를 적은 미러는 이 칸을 보지 않는다.
+    mapping(bytes32 => uint64) public storeByMirror;
+    /// 가게가 적은 미러 주소(가게당 하나, 독립 검토 작업기록 3.62: 흔한 이름을 대량으로 선점하지 못하게). 주소를 옮기면 미러 설정에 가게번호를 적는다.
+    mapping(uint64 => bytes32) public mirrorOf;
+
+    /// 웹 푸시 받을 곳(작업기록 3.62): 가게 웹앱이 만든 구독(받는 주소, 암호화 키, 보내는 쪽 VAPID 키) JSON. 미러 함수가 새 주문·보안 알림을 보낸다.
+    /// 더하기만 바로 되고 빼기는 없다(최대 8개). 털린 키로 주인의 알림을 끊지 못하게 하려는 것이다. 도둑이 자기 기기를 더하면 알림을
+    /// 같이 받을 뿐이다(주문 내용은 봉인돼 있다). 공개 값이라 누구나 이 구독으로 알림을 보낼 수 있는 것은 공개 ntfy 주제와 같은 수준이다.
+    mapping(uint64 => address[]) internal pushPtrs;
+    uint256 public constant MAX_PUSH_TARGETS = 8;
+    uint256 public constant MAX_PUSH_TARGET_BYTES = 1024;
+
     event StoreRegistered(uint64 indexed storeId, address indexed owner, uint32 indexed region);
     event MenuUpdated(uint64 indexed storeId, uint32 menuVersion);
     event ParamsUpdated(uint64 indexed storeId, uint64 effectiveAt);
@@ -61,11 +76,17 @@ contract StoreRegistry {
     event LinksCancelled(uint64 indexed storeId);
     event EncKeyPending(uint64 indexed storeId, bytes32 encPubKey, uint64 effectiveAt);
     event PageHashSet(uint64 indexed storeId, bytes32 pageHash, uint64 effectiveAt);
+    event MirrorClaimed(bytes32 indexed mirrorKey, uint64 indexed storeId);
+    event PushTargetAdded(uint64 indexed storeId, uint256 index);
 
     error NotStore();
     error UnknownStore();
     error OutOfBounds(uint8 field);
     error NoPayment();
+    error MirrorTaken(uint64 storeId);
+    error MirrorAlreadyClaimed();
+    error TooManyPushTargets();
+    error BadPushTarget();
 
     constructor(Bounds memory b) {
         bounds = b;
@@ -102,6 +123,28 @@ contract StoreRegistry {
         storeId = _register(body, items, opts, region, encPubKey, p);
         links[storeId].ptr = SSTORE2.write(linksBody);
         emit LinksUpdated(storeId, uint64(block.timestamp));
+    }
+
+    /// 이 미러 주소를 이 가게의 것으로 적는다(먼저 적은 가게가 남는다, 가게당 하나). 같은 가게가 같은 주소를 다시 적으면 아무 일도 없다.
+    /// 가게 웹앱이 등록 묶음에 넣는다(새 가게번호는 storeCount + 1로 미리 계산한다).
+    function claimMirror(uint64 storeId, bytes32 mirrorKey) external onlyOwner(storeId) {
+        if (mirrorKey == bytes32(0)) revert MirrorTaken(0);
+        uint64 cur = storeByMirror[mirrorKey];
+        if (cur == storeId) return;
+        if (cur != 0) revert MirrorTaken(cur);
+        if (mirrorOf[storeId] != 0) revert MirrorAlreadyClaimed();
+        storeByMirror[mirrorKey] = storeId;
+        mirrorOf[storeId] = mirrorKey;
+        emit MirrorClaimed(mirrorKey, storeId);
+    }
+
+    /// 웹 푸시 받을 곳을 하나 더한다(바로 적용, 최대 MAX_PUSH_TARGETS개, 빼기 없음).
+    function addPushTarget(uint64 storeId, bytes calldata target) external onlyOwner(storeId) {
+        address[] storage p = pushPtrs[storeId];
+        if (p.length >= MAX_PUSH_TARGETS) revert TooManyPushTargets();
+        if (target.length == 0 || target.length > MAX_PUSH_TARGET_BYTES) revert BadPushTarget();
+        p.push(SSTORE2.write(target));
+        emit PushTargetAdded(storeId, p.length - 1);
     }
 
     /// 보안 칸 변경. 아직 설정한 적이 없으면 바로, 있으면 unfavorableDelay 뒤에 적용한다. 대기 중인 변경은 새 것으로 바뀐다.
@@ -300,6 +343,15 @@ contract StoreRegistry {
 
     function menuBody(uint64 storeId) external view returns (bytes memory) {
         return SSTORE2.read(stores[storeId].menuPtr);
+    }
+
+    /// 웹 푸시 받을 곳 목록(더한 순서).
+    function pushTargetsOf(uint64 storeId) external view returns (bytes[] memory out) {
+        address[] storage p = pushPtrs[storeId];
+        out = new bytes[](p.length);
+        for (uint256 i; i < p.length; ++i) {
+            out[i] = SSTORE2.read(p[i]);
+        }
     }
 
     /// 이 계정이 등록한 가게 번호들. 소유 계정을 옮기는 함수가 없어 목록은 늘기만 한다.

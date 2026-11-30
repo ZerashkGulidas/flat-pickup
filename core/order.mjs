@@ -17,6 +17,49 @@ export function mirrorStores(config = {}) {
 }
 export const servesStore = (config, storeId) => mirrorStores(config).includes(Number(storeId));
 
+/**
+ * 미러 주소를 체인에 적고 찾는 모양으로 바꾼다(작업기록 3.62 독립 검토). Cloudflare Pages는 한 프로젝트를 여러 주소로 낸다
+ * (운영 name.pages.dev, 배포별 hash.name.pages.dev, 브랜치 별칭). 그래서 pages.dev 별칭은 프로젝트 주소(https://name.pages.dev)로 합친다.
+ * 자동으로 찾는 주소는 pages.dev와 로컬 시험(localhost, 127.0.0.1)뿐이다. 자기 도메인은 남이 먼저 적으면 사장의 프로젝트가 남의 가게를
+ * 내므로 자동으로 찾지 않는다(미러 설정에 가게번호를 적는다). 그런 주소면 null.
+ */
+export function canonicalMirror(origin) {
+  const u = new URL(origin);
+  const h = u.hostname.toLowerCase();
+  const m = h.match(/^(?:[a-z0-9-]+\.)*([a-z0-9-]+)\.pages\.dev$/);
+  if (m) return { origin: `https://${m[1]}.pages.dev`, alias: h !== `${m[1]}.pages.dev` };
+  if (h === 'localhost' || h === '127.0.0.1') return { origin: u.origin, alias: false };
+  return null;
+}
+
+/** 미러 주소의 레지스트리 키(StoreRegistry.storeByMirror): keccak256(프로젝트 주소). 자동으로 찾지 않는 주소면 null. */
+export const mirrorKey = (origin) => { const c = canonicalMirror(origin); return c ? keccak256(toHex(c.origin)) : null; };
+
+// 찾은 가게번호는 바뀌지 않으므로(먼저 적은 가게가 남는다) 격리·탭 안에서 기억한다. 아직 없는(0) 결과는 negativeMs 동안만 기억한다.
+const claimed = new Map();
+const unclaimed = new Map();
+
+/**
+ * 이 미러가 다루는 가게번호(작업기록 3.62). mirror.json에 storeId·stores가 있으면 그것이고, 없으면 체인의
+ * "미러 주소의 첫 가게"(storeByMirror)를 읽는다. 그래서 사장이 가게번호를 넣어 미러를 다시 올리지 않아도 된다.
+ * 체인을 못 읽으면 던진다(호출하는 쪽이 503 등으로 처리). negativeMs: 아직 아무도 적지 않은 결과를 기억하는 시간(미러 함수).
+ */
+export async function resolveMirrorStores(config, reader, origin, { negativeMs = 0, now = Date.now() } = {}) {
+  const pinned = mirrorStores(config);
+  if (pinned.length) return pinned;
+  const c = canonicalMirror(origin);
+  if (!c) return [];
+  if (claimed.has(c.origin)) return [claimed.get(c.origin)];
+  if (negativeMs && (unclaimed.get(c.origin) || 0) > now) return [];
+  const id = await reader.storeByMirror(c.origin);
+  if (id) claimed.set(c.origin, id);
+  else if (negativeMs) unclaimed.set(c.origin, now + negativeMs);
+  return id ? [id] : [];
+}
+
+/** 찾은 가게번호를 설정에 넣은 사본. servesStore(config, id)를 쓰는 곳이 그대로 동작한다. */
+export const withMirrorStores = (config, ids) => (ids.length && !mirrorStores(config).length ? { ...config, stores: ids } : config);
+
 /** 보안 칸(명세 2.7 links, 작업기록 3.40): 주문 페이지 주소 목록(첫째가 기본, 나머지는 비상 미러), 결제 링크, 전화, 공식 프로필, 새 위치.
  *  털린 키로 바로 바꾸지 못하게 메뉴 본문과 따로 체인에 두고, 처음 설정 뒤의 변경은 7일 뒤 적용된다(대기 중 취소 가능).
  *  주문 페이지·미러·MCP·손님 지침은 이 칸을 메뉴 본문에서 읽지 않고 체인의 linksOf에서만 읽는다. */

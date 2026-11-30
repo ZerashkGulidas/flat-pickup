@@ -49,6 +49,10 @@ contract GasFund is IPaymaster {
     uint8 public immutable maxCalls;
 
     mapping(address account => AccountUse) public accountUse;
+    /// 주문 처리 키 작업(nonce 열 ORDER_KEY_NONCE_KEY)의 하루 횟수는 따로 센다. 털린 기기 키가 하루 횟수를 다 써서
+    /// 주인의 패스키 작업(키 지우기 포함)을 막지 못하게 하려는 것이다(독립 검토, 작업기록 3.62). 상한은 같은 perAccountDaily다.
+    mapping(address account => AccountUse) public orderKeyUse;
+    uint192 public constant ORDER_KEY_NONCE_KEY = 0xd0;
     Budget public budget;
 
     bytes4 private constant CREATE_ACCOUNT = bytes4(keccak256("createAccount(bytes32,bytes32)"));
@@ -105,23 +109,24 @@ contract GasFund is IPaymaster {
         _checkOp(op, maxCost);
 
         uint48 validAfter;
-        AccountUse memory u = accountUse[op.sender];
+        bool orderKeyOp = uint192(op.nonce >> 64) == ORDER_KEY_NONCE_KEY;
+        AccountUse memory u = orderKeyOp ? orderKeyUse[op.sender] : accountUse[op.sender];
         if (u.count >= perAccountDaily) validAfter = _nextDay(u.day);
         Budget memory b = budget;
         if (b.spent + maxCost > dailyBudget) {
             uint48 t = _nextDay(b.day);
             if (t > validAfter) validAfter = t;
         }
-        context = abi.encode(op.sender);
+        context = abi.encode(op.sender, orderKeyOp);
         validationData = ERC4337Utils.packValidationData(true, validAfter, 0);
     }
 
     function postOp(PostOpMode, bytes calldata context, uint256 actualGasCost, uint256) external {
         if (msg.sender != address(entryPoint)) revert NotEntryPoint();
-        address account = abi.decode(context, (address));
+        (address account, bool orderKeyOp) = abi.decode(context, (address, bool));
         uint32 today = uint32(block.timestamp / 1 days);
 
-        AccountUse storage u = accountUse[account];
+        AccountUse storage u = orderKeyOp ? orderKeyUse[account] : accountUse[account];
         if (u.day != today) {
             u.day = today;
             u.count = 0;
@@ -152,7 +157,8 @@ contract GasFund is IPaymaster {
             revert NotSponsored(5);
         }
 
-        // 호출: 계정의 execute(묶음)이고, 대상은 StoreRegistry·OrderEscrow, 보내는 돈은 0이어야 한다.
+        // 호출: 계정의 execute(묶음)이고, 대상은 StoreRegistry·OrderEscrow·계정 자신, 보내는 돈은 0이어야 한다.
+        // 계정 자신에게 하는 호출은 주문 처리 키 정하기(setOrderKey)뿐이다. 그 밖의 자기 호출은 계정이 검증에서 거부한다(작업기록 3.62).
         bytes calldata cd = op.callData;
         if (cd.length < 4 || bytes4(cd[0:4]) != IERC7821.execute.selector) revert NotSponsored(6);
         (bytes32 mode, bytes calldata executionData) = _decodeExecute(cd[4:]);
@@ -161,7 +167,7 @@ contract GasFund is IPaymaster {
         if (calls.length == 0 || calls.length > maxCalls) revert NotSponsored(8);
         for (uint256 i; i < calls.length; ++i) {
             address t = calls[i].target;
-            if ((t != registry && t != escrow) || calls[i].value != 0) revert NotSponsored(9);
+            if ((t != registry && t != escrow && t != op.sender) || calls[i].value != 0) revert NotSponsored(9);
         }
     }
 

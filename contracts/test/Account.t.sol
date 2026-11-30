@@ -171,6 +171,49 @@ contract AccountTest is Base {
         });
     }
 
+    /// 주문 처리 키(WebCrypto P-256)의 서명: 0xd0 || validUntil(6) || r || s, 서명한 값은 sha256(UserOperation 해시 || validUntil)(작업기록 3.62).
+    function signOrderKey(uint256 pk, PackedUserOperation memory op) internal view {
+        signOrderKeyUntil(pk, op, uint48(block.timestamp + 10 minutes));
+    }
+
+    function signOrderKeyUntil(uint256 pk, PackedUserOperation memory op, uint48 validUntil) internal view {
+        bytes32 h = IEntryPointHash(address(ep)).getUserOpHash(op);
+        (bytes32 r, bytes32 s) = vm.signP256(pk, sha256(abi.encodePacked(h, validUntil)));
+        if (uint256(s) > P256_N / 2) s = bytes32(P256_N - uint256(s));
+        op.signature = abi.encodePacked(bytes1(0xd0), validUntil, r, s);
+    }
+
+    uint192 constant OK_NONCE = 0xd0;
+
+    /// 주문 처리 키 작업: 전용 nonce 열을 쓴다.
+    function buildOrderKeyOp(bytes memory callData) internal view returns (PackedUserOperation memory op) {
+        op = buildOp(STORE_PK, callData, false);
+        op.nonce = ep.getNonce(op.sender, OK_NONCE);
+    }
+
+    uint256 constant ORDER_KEY_PK = 0x0DE1;
+
+    /// 패스키로 서명한 묶음 안의 자기 호출로 주문 처리 키를 정한다.
+    function setOrderKeyWithPasskey(uint256 keyPk) internal {
+        address acct = accountOf(STORE_PK);
+        (bytes32 x, bytes32 y) = keyPk == 0 ? (bytes32(0), bytes32(0)) : key(keyPk);
+        run(STORE_PK, acct, abi.encodeCall(ZeroAccount.setOrderKey, (x, y)), false);
+    }
+
+    function runWithOrderKey(uint256 keyPk, address target, bytes memory data) internal {
+        PackedUserOperation memory op = buildOrderKeyOp(batch(target, data));
+        signOrderKey(keyPk, op);
+        send(op);
+    }
+
+    function orderKeyValidation(uint256 keyPk, bytes memory callData) internal returns (uint256) {
+        PackedUserOperation memory op = buildOrderKeyOp(callData);
+        signOrderKey(keyPk, op);
+        bytes32 h = IEntryPointHash(address(ep)).getUserOpHash(op);
+        vm.prank(address(ep));
+        return ZeroAccount(payable(op.sender)).validateUserOp(op, h, 0);
+    }
+
     // ---------- 시험 ----------
 
     function test_fullOrderWithPasskeysAndGasFund() public {
@@ -385,5 +428,206 @@ contract AccountTest is Base {
     function test_noWithdrawFunction() public view {
         // GasFund에는 인출·스테이크 해제 함수가 없다(관리자 없음). 잔액은 대납으로만 줄어든다.
         assertTrue(fund.balance() == 2 ether, "funded");
+    }
+
+    // ---------- 주문 처리 키(작업기록 3.62) ----------
+
+    function test_orderKey_setByPasskeySelfCall_sponsored() public {
+        storeRegister();
+        skip(1 days);
+        setOrderKeyWithPasskey(ORDER_KEY_PK);
+        (bytes32 x, bytes32 y) = ZeroAccount(payable(accountOf(STORE_PK))).orderKey();
+        (bytes32 ex, bytes32 ey) = key(ORDER_KEY_PK);
+        assertEq(uint256(x), uint256(ex), "x");
+        assertEq(uint256(y), uint256(ey), "y");
+    }
+
+    function test_orderKey_runsAcceptReadySubmitCode() public {
+        uint64 storeId = storeRegister();
+        skip(1 days);
+        setOrderKeyWithPasskey(ORDER_KEY_PK);
+        run(CUSTOMER_PK, address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId))), true);
+        uint64 orderId = 1;
+        runWithOrderKey(ORDER_KEY_PK, address(esc), abi.encodeCall(OrderEscrow.accept, (orderId, bytes32(0))));
+        assertEq(status(orderId), uint256(OrderEscrow.Status.Accepted));
+        runWithOrderKey(ORDER_KEY_PK, address(esc), abi.encodeCall(OrderEscrow.markReady, (orderId)));
+        assertEq(status(orderId), uint256(OrderEscrow.Status.Ready));
+        skip(1 days);
+        runWithOrderKey(ORDER_KEY_PK, address(esc), abi.encodeCall(OrderEscrow.submitCode, (orderId, CODE)));
+        assertEq(status(orderId), uint256(OrderEscrow.Status.Settled));
+    }
+
+    function test_orderKey_rejectsEverythingElse() public {
+        uint64 storeId = storeRegister();
+        skip(1 days);
+        setOrderKeyWithPasskey(ORDER_KEY_PK);
+        address acct = accountOf(STORE_PK);
+        uint256 F = ERC4337Utils.SIG_VALIDATION_FAILED;
+        // 레지스트리(메뉴·영업·보안 칸)
+        assertEq(orderKeyValidation(ORDER_KEY_PK, batch(address(reg), abi.encodeCall(StoreRegistry.setActive, (storeId, false)))), F, "registry");
+        // 에스크로의 다른 함수(취소·노쇼)
+        assertEq(orderKeyValidation(ORDER_KEY_PK, batch(address(esc), abi.encodeCall(OrderEscrow.storeCancel, (1)))), F, "cancel");
+        assertEq(orderKeyValidation(ORDER_KEY_PK, batch(address(esc), abi.encodeCall(OrderEscrow.claimNoShow, (1)))), F, "noshow");
+        // 키 바꾸기(자기 호출)
+        assertEq(orderKeyValidation(ORDER_KEY_PK, batch(acct, abi.encodeCall(ZeroAccount.setOrderKey, (bytes32(0), bytes32(0))))), F, "setOrderKey");
+        // 허용 호출에 다른 호출을 끼운 묶음
+        Execution[] memory calls = new Execution[](2);
+        calls[0] = Execution(address(esc), 0, abi.encodeCall(OrderEscrow.markReady, (1)));
+        calls[1] = Execution(address(esc), 0, abi.encodeCall(OrderEscrow.storeCancel, (1)));
+        assertEq(orderKeyValidation(ORDER_KEY_PK, abi.encodeCall(IERC7821.execute, (BATCH, abi.encode(calls)))), F, "mixed");
+        // 돈 보내기
+        calls = new Execution[](1);
+        calls[0] = Execution(address(esc), 1, abi.encodeCall(OrderEscrow.markReady, (1)));
+        assertEq(orderKeyValidation(ORDER_KEY_PK, abi.encodeCall(IERC7821.execute, (BATCH, abi.encode(calls)))), F, "value");
+        // 허용 호출 자체는 통과한다(같은 키, 같은 방식)
+        assertEq(sigBit(orderKeyValidation(ORDER_KEY_PK, batch(address(esc), abi.encodeCall(OrderEscrow.markReady, (1))))), 0, "markReady ok");
+    }
+
+    function test_orderKey_wrongKeyOrNoKey() public {
+        storeRegister();
+        bytes memory cd = batch(address(esc), abi.encodeCall(OrderEscrow.markReady, (1)));
+        assertEq(orderKeyValidation(ORDER_KEY_PK, cd), ERC4337Utils.SIG_VALIDATION_FAILED, "no key set");
+        skip(1 days);
+        setOrderKeyWithPasskey(ORDER_KEY_PK);
+        assertEq(sigBit(orderKeyValidation(0xBAD, cd)), 1, "other key");
+        skip(1 days);
+        setOrderKeyWithPasskey(0); // 지우기
+        assertEq(orderKeyValidation(ORDER_KEY_PK, cd), ERC4337Utils.SIG_VALIDATION_FAILED, "cleared");
+    }
+
+    function test_setOrderKey_onlySelf() public {
+        storeRegister();
+        (bytes32 x, bytes32 y) = key(ORDER_KEY_PK);
+        ZeroAccount a = ZeroAccount(payable(accountOf(STORE_PK)));
+        vm.expectRevert(ZeroAccount.NotSelf.selector);
+        a.setOrderKey(x, y);
+        vm.prank(address(ep));
+        vm.expectRevert(ZeroAccount.NotSelf.selector);
+        a.setOrderKey(x, y);
+    }
+
+    function test_setOrderKey_rejectsBadPoint() public {
+        storeRegister();
+        address acct = accountOf(STORE_PK);
+        vm.prank(acct);
+        vm.expectRevert(ZeroAccount.BadOrderKey.selector);
+        ZeroAccount(payable(acct)).setOrderKey(bytes32(uint256(1)), bytes32(uint256(1)));
+    }
+
+    function test_selfCall_onlySetOrderKey() public {
+        storeRegister();
+        address acct = accountOf(STORE_PK);
+        // 자기 자신의 다른 함수(예: initialize, execute)는 묶음에 넣을 수 없다
+        assertEq(
+            accountValidation(STORE_PK, batch(acct, abi.encodeCall(ZeroAccount.initialize, (bytes32(0), bytes32(0))))),
+            ERC4337Utils.SIG_VALIDATION_FAILED,
+            "initialize"
+        );
+        assertEq(
+            accountValidation(STORE_PK, batch(acct, abi.encodeCall(IERC7821.execute, (BATCH, abi.encode(new Execution[](0)))))),
+            ERC4337Utils.SIG_VALIDATION_FAILED,
+            "execute"
+        );
+        (bytes32 x, bytes32 y) = key(ORDER_KEY_PK);
+        assertEq(
+            accountValidation(STORE_PK, batch(acct, abi.encodeCall(ZeroAccount.setOrderKey, (x, y)))),
+            ERC4337Utils.SIG_VALIDATION_SUCCESS,
+            "setOrderKey"
+        );
+    }
+
+    function test_fundRejectsSelfCallOfForeignAccount() public {
+        // 가스 기금은 "계정 자신"만 더 허용한다. 다른 계정 주소를 대상으로 한 호출은 여전히 거부한다.
+        storeRegister();
+        PackedUserOperation memory op = buildOp(STORE_PK, batch(accountOf(CUSTOMER_PK), hex"12345678"), false);
+        sign(STORE_PK, op);
+        expectFail(op, notSponsored(9));
+    }
+
+    // ---------- 독립 검토 뒤 보강(작업기록 3.62) ----------
+
+    function sigBit(uint256 v) internal pure returns (uint256) {
+        return v & 1;
+    }
+
+    function test_orderKey_validUntilIsReturned() public {
+        storeRegister();
+        skip(1 days);
+        setOrderKeyWithPasskey(ORDER_KEY_PK);
+        PackedUserOperation memory op = buildOrderKeyOp(batch(address(esc), abi.encodeCall(OrderEscrow.markReady, (1))));
+        uint48 until = uint48(block.timestamp + 5 minutes);
+        signOrderKeyUntil(ORDER_KEY_PK, op, until);
+        bytes32 h = IEntryPointHash(address(ep)).getUserOpHash(op);
+        vm.prank(address(ep));
+        uint256 v = ZeroAccount(payable(op.sender)).validateUserOp(op, h, 0);
+        assertEq(v & 1, 0, "signature ok");
+        assertEq(uint256(uint48(v >> 160)), uint256(until), "validUntil is enforced by EntryPoint");
+        // 기한 0은 받지 않는다
+        signOrderKeyUntil(ORDER_KEY_PK, op, 0);
+        vm.prank(address(ep));
+        assertEq(ZeroAccount(payable(op.sender)).validateUserOp(op, h, 0) & 1, 1, "no expiry rejected");
+    }
+
+    function test_orderKey_expiredOpRejectedByEntryPoint() public {
+        uint64 storeId = storeRegister();
+        skip(1 days);
+        setOrderKeyWithPasskey(ORDER_KEY_PK);
+        run(CUSTOMER_PK, address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId))), true);
+        PackedUserOperation memory op = buildOrderKeyOp(batch(address(esc), abi.encodeCall(OrderEscrow.accept, (1, bytes32(0)))));
+        signOrderKeyUntil(ORDER_KEY_PK, op, uint48(block.timestamp + 60));
+        skip(61);
+        expectFail(op, bytes("AA22 expired or not due"));
+    }
+
+    function test_orderKey_mustUseOwnNonceKey() public {
+        storeRegister();
+        skip(1 days);
+        setOrderKeyWithPasskey(ORDER_KEY_PK);
+        PackedUserOperation memory op = buildOp(STORE_PK, batch(address(esc), abi.encodeCall(OrderEscrow.markReady, (1))), false);
+        signOrderKey(ORDER_KEY_PK, op); // 패스키 nonce 열(0)
+        bytes32 h = IEntryPointHash(address(ep)).getUserOpHash(op);
+        vm.prank(address(ep));
+        assertEq(ZeroAccount(payable(op.sender)).validateUserOp(op, h, 0) & 1, 1, "nonce key 0 rejected");
+    }
+
+    function test_orderKey_requiresPaymaster() public {
+        storeRegister();
+        skip(1 days);
+        setOrderKeyWithPasskey(ORDER_KEY_PK);
+        PackedUserOperation memory op = buildOrderKeyOp(batch(address(esc), abi.encodeCall(OrderEscrow.markReady, (1))));
+        op.paymasterAndData = "";
+        signOrderKey(ORDER_KEY_PK, op);
+        bytes32 h = IEntryPointHash(address(ep)).getUserOpHash(op);
+        vm.prank(address(ep));
+        assertEq(ZeroAccount(payable(op.sender)).validateUserOp(op, h, 0) & 1, 1, "no paymaster rejected");
+    }
+
+    /// 털린 기기 키가 하루 대납 횟수를 다 써도 주인의 패스키 작업(키 지우기)은 그날 대납된다.
+    function test_orderKey_quotaIsSeparateFromPasskey() public {
+        uint64 storeId = storeRegister();
+        skip(1 days);
+        setOrderKeyWithPasskey(ORDER_KEY_PK);
+        // 실행에서 되돌려질 작업(없는 주문)을 하루 상한(3회)까지 보낸다
+        for (uint256 i; i < 3; ++i) {
+            runWithOrderKey(ORDER_KEY_PK, address(esc), abi.encodeCall(OrderEscrow.markReady, (uint64(999))));
+        }
+        (, uint32 okCount) = fund.orderKeyUse(accountOf(STORE_PK));
+        assertEq(okCount, 3, "order key quota used");
+        // 키 작업은 그날 더 대납되지 않는다
+        PackedUserOperation memory op = buildOrderKeyOp(batch(address(esc), abi.encodeCall(OrderEscrow.markReady, (uint64(999)))));
+        signOrderKey(ORDER_KEY_PK, op);
+        expectFail(op, bytes("AA32"));
+        // 주인은 패스키로 키를 지울 수 있다(패스키 nonce 열·패스키 하루 횟수는 그대로)
+        setOrderKeyWithPasskey(0);
+        (bytes32 x,) = ZeroAccount(payable(accountOf(STORE_PK))).orderKey();
+        assertEq(uint256(x), 0, "owner cleared the key");
+        assertTrue(reg.isActive(storeId), "store still active");
+    }
+
+    function test_constructorRejectsZeroTargets() public {
+        vm.expectRevert(abi.encodeWithSelector(ZeroAccount.CallNotAllowed.selector, uint256(0)));
+        new ZeroAccount(ep, address(0), address(esc));
+        vm.expectRevert(abi.encodeWithSelector(ZeroAccount.CallNotAllowed.selector, uint256(0)));
+        new ZeroAccount(ep, address(reg), address(0));
     }
 }

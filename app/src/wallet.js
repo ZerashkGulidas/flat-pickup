@@ -39,17 +39,22 @@ export function walletStore(role, { rpName = location.hostname } = {}) {
 
   /** 새 패스키를 만든다. PRF는 만든 뒤 한 번 더 인증해 얻는다(설정 때 한 번만). */
   async function create(label) {
+    // 만들 때 PRF 값을 같이 달라고 한다(WebAuthn L3). 주는 기기(작업기록 3.59·3.62)는 인증 한 번이 줄고, 안 주는 기기는 한 번 더 인증해 받는다.
     const c = await createWebAuthnCredential({
       name: label, rp: { id: location.hostname, name: (typeof rpName === 'function' ? rpName() : rpName) || location.hostname },
       user: { id: rand(16), name: label, displayName: label },
-      extensions: { prf: {} },
+      extensions: { prf: { eval: { first: prfInput } } },
     });
     let root = null;
     let rootSource = 'local';
-    try {
-      const r = await assertWithPrf(c.id);
-      if (r.root) { root = r.root; rootSource = 'prf'; }
-    } catch {}
+    const atCreate = prfFromCreate(c);
+    if (atCreate) { root = atCreate; rootSource = 'prf'; }
+    else {
+      try {
+        const r = await assertWithPrf(c.id);
+        if (r.root) { root = r.root; rootSource = 'prf'; }
+      } catch {}
+    }
     if (!root) root = bytesToHex(rand(32));
     const w = { id: c.id, publicKey: c.publicKey, root, rootSource };
     save(w);
@@ -85,6 +90,14 @@ export function walletStore(role, { rpName = location.hostname } = {}) {
   return { load, create, recover, forget };
 }
 
+/** 패스키를 만들 때 받은 PRF 값(지원하는 기기만). viem의 createWebAuthnCredential 결과(raw)에서 읽는다. */
+function prfFromCreate(c) {
+  try {
+    const first = c.raw?.getClientExtensionResults?.()?.prf?.results?.first;
+    return first ? keccak256(new Uint8Array(first)) : null;
+  } catch { return null; }
+}
+
 function concatBytes(a, b) {
   const out = new Uint8Array(a.length + b.length);
   out.set(a, 0);
@@ -92,17 +105,21 @@ function concatBytes(a, b) {
   return out;
 }
 
-/** 지갑 기록으로 스마트 계정과 보내기 함수를 만든다. 번들러는 설정의 목록을 차례로 시도한다. */
-export async function connect(config, reader, w) {
+/**
+ * 지갑 기록으로 스마트 계정과 보내기 함수를 만든다. 번들러는 설정의 목록을 차례로 시도한다.
+ * orderSigner(선택, 가게): 주문 처리 키 서명자(app/src/orderkey.js). sendOrder는 이 키로 접수·준비 완료·코드 확인을 보내고(인증 없음),
+ * 키가 없으면 패스키로 보낸다.
+ */
+export async function connect(config, reader, w, { orderSigner } = {}) {
   const owner = toWebAuthnAccount({ credential: { id: w.id, publicKey: w.publicKey }, rpId: location.hostname });
   const account = await toZeroAccount({ client: reader.pub, owner, factory: config.factory, entryPointAddress: config.entryPoint });
   const paymaster = gasFundPaymaster(config.gasFund);
-  async function send(calls) {
+  async function sendWith(acct, calls) {
     let lastErr;
     for (const url of config.bundlers) {
       try {
         const bundler = await zeroBundlerClient({ client: reader.pub, url });
-        const { receipt } = await sendCalls(bundler, account, calls, { paymaster });
+        const { receipt } = await sendCalls(bundler, acct, calls, { paymaster });
         if (!receipt.success) throw new Error('체인에서 실행이 실패했습니다');
         return receipt;
       } catch (e) {
@@ -112,7 +129,20 @@ export async function connect(config, reader, w) {
     }
     throw friendly(lastErr);
   }
-  return { account, address: account.address, send };
+  let orderAccount = null;
+  const api = {
+    account, address: account.address,
+    send: (calls) => sendWith(account, calls),
+    /** 주문 처리 키를 쓰는지 */
+    get usesOrderKey() { return Boolean(orderAccount); },
+    async setOrderSigner(signer) {
+      orderAccount = signer ? await toZeroAccount({ client: reader.pub, owner, factory: config.factory, entryPointAddress: config.entryPoint, orderSigner: signer }) : null;
+    },
+    /** 접수·준비 완료·코드 확인: 주문 처리 키가 있으면 그 키로(인증 없음), 없으면 패스키로. */
+    sendOrder: (calls) => sendWith(orderAccount || account, calls),
+  };
+  if (orderSigner) await api.setOrderSigner(orderSigner);
+  return api;
 }
 
 export const readFactoryAddressWith = (reader, config) => (qx, qy) =>

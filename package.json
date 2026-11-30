@@ -36,6 +36,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
+    "jsqr": "1.4.0",
     "libsodium-wrappers": "^0.8.4",
     "qrcode": "^1.5.4",
     "viem": "^2.58.7",

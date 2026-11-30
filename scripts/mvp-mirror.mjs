@@ -11,7 +11,12 @@ import { pagesAssets } from '../lib/pages-assets.mjs';
 import { encodeFunctionData, bytesToHex } from 'viem';
 import { registryAbi } from '../core/abi.mjs';
 import { makeReader } from '../core/chain.mjs';
-import { zeroBundlerClient, sendCalls, gasFundPaymaster } from '../core/account.mjs';
+import { zeroBundlerClient, sendCalls, gasFundPaymaster, toZeroAccount } from '../core/account.mjs';
+import { registryAbi as _r, escrowAbi } from '../core/abi.mjs';
+import { mirrorKey } from '../core/order.mjs';
+import { b64u } from '../core/webpush.mjs';
+import { fakePasskey } from '../core/test-passkey.mjs';
+import { keccak256 } from 'viem';
 
 const indexNowKey = 'zo-test-indexnow-key-0001';
 const d = await startDev({ quiet: true });
@@ -155,6 +160,100 @@ try {
   assert.equal(ls.security.pendingAt, 0, '보안 칸·암호화 키 대기 모두 취소');
   assert.equal(ls.menu.notify.ntfy, d.menu.notify.ntfy);
   console.log('· 가게 감시: 대기 변경 → 지금 적용 중인 ntfy 주제로 하루 한 번(페이지·예약 실행 Worker), 누르면 /store#pending. 암호화 키 변경도 대기·취소');
+
+  // 1-4. 가게번호 없는 미러(작업기록 3.62): 공개 저장소의 미러 묶음처럼 설정에 가게번호가 없으면, 체인의 "이 미러 주소를 처음 적은 가게"를
+  //      다룬다. 그래서 사장이 가게번호를 넣어 다시 올리는 단계가 없다. 웹 푸시: /notify가 체인에서 주문을 확인하고 받을 곳으로 보낸다.
+  {
+    const { storeId: _s, stores: _ss, ...generic } = d.config;
+    const g = await buildMirror({ config: { ...generic, indexNowKey }, out: path.join(path.dirname(out), 'dist-generic'), quiet: true });
+    const loadG = async () => (await import(pathToFileURL(path.join(g.out, '_worker.js')).href + '?t=' + Math.random())).default;
+    const AG = pagesAssets(g.out);
+    const origin = 'https://claimed-test.pages.dev';
+    const goG = async (p, init, w) => (w || await loadG()).fetch(new Request(`${origin}${p}`, init), { ASSETS: AG });
+    assert.equal((await goG('/s/1/')).status, 404, '아직 아무도 적지 않은 주소');
+    await asStore('claimMirror', [1n, mirrorKey(origin)]);
+    assert.equal(await reader.storeByMirror(origin), 1);
+    const wg = await loadG();
+    assert.equal((await goG('/s/1/', undefined, wg)).status, 200, '처음 적은 가게(1)를 다룬다');
+    assert.equal((await goG('/s/2/', undefined, wg)).status, 404, '다른 가게는 다루지 않는다');
+    // pages.dev 별칭(배포별 주소)은 프로젝트 주소로 합쳐 같은 가게를 다룬다. 자기 도메인은 자동으로 찾지 않는다(독립 검토, 작업기록 3.62).
+    const viaAlias = await wg.fetch(new Request('https://3f2a9c1d.claimed-test.pages.dev/s/1/'), { ASSETS: AG });
+    assert.equal(viaAlias.status, 200, '배포별 주소도 프로젝트 주소의 가게');
+    assert.equal(mirrorKey('https://3f2a9c1d.claimed-test.pages.dev'), mirrorKey(origin));
+    assert.equal(mirrorKey('https://claimed.example'), null);
+    assert.equal((await wg.fetch(new Request('https://claimed.example/s/1/'), { ASSETS: AG })).status, 404, '자기 도메인은 설정에 가게번호를 적어야 한다');
+    // 남이 같은 주소를 적으려 하면 되돌린다(먼저 적은 가게가 남는다)
+    const other = await d.registerStore({ ownerByte: 0x42, menu: { ...d.menu, seller: { ...d.menu.seller, name: '선점 시도' } }, params: d.params, mirrors: [origin] });
+    const otherId = Number(await reader.pub.readContract({ ...reader.reg, functionName: 'storeCount' }));
+    await assert.rejects(
+      sendCalls(bundler, other.owner, [{ to: d.info.registry, data: encodeFunctionData({ abi: registryAbi, functionName: 'claimMirror', args: [BigInt(otherId), mirrorKey(origin)] }) }], { paymaster: gasFundPaymaster(d.info.gasFund) })
+        .then((r) => { if (!r.receipt.success) throw new Error('MirrorTaken'); }),
+      /MirrorTaken|revert|fail/i,
+    );
+    assert.equal(await reader.storeByMirror(origin), 1, '먼저 적은 가게가 남는다');
+
+    // 웹 푸시 받을 곳: 받는 쪽 키(ECDH)와 인증 비밀, 보내는 쪽 VAPID 키를 만들어 체인에 올린다
+    const ua = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    const uaPub = new Uint8Array(await crypto.subtle.exportKey('raw', ua.publicKey));
+    const authSecret = crypto.getRandomValues(new Uint8Array(16));
+    const vapid = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+    const vj = await crypto.subtle.exportKey('jwk', vapid.privateKey);
+    const target = { e: 'https://fcm.googleapis.com/fcm/send/zo-test-1', k: b64u.enc(uaPub), a: b64u.enc(authSecret), v: { x: vj.x, y: vj.y, d: vj.d } };
+    await asStore('addPushTarget', [1n, hex(target)]);
+    assert.equal((await reader.pushTargets(1)).length, 1);
+    // 손님 주문(매장 결제) 하나
+    const cust = await toZeroAccount({ client: reader.pub, owner: fakePasskey(), factory: d.info.factory });
+    const st1 = await reader.readStore(1);
+    const placed = await sendCalls(bundler, cust, [{ to: d.info.escrow, data: encodeFunctionData({ abi: escrowAbi, functionName: 'placeOrder', args: [{
+      storeId: 1n, payment: 2, fulfil: 0, foodAmount: 0n, orderHash: keccak256('0x01'), codeHash: keccak256('0x02'), menuVersion: st1.menuVersion, pickupAt: 0n, sealedContent: '0x01',
+    }] }) }], { paymaster: gasFundPaymaster(d.info.gasFund) });
+    const orderId = reader.orderIdFromLogs(placed.receipt.logs);
+    assert.ok(orderId > 0);
+    const pushes = [];
+    const before = globalThis.fetch;
+    globalThis.fetch = async (input, init) => {
+      const u = String(input.url ?? input);
+      if (u.startsWith('https://fcm.googleapis.com/')) { pushes.push({ u, init }); return new Response('', { status: 201 }); }
+      return before(input, init);
+    };
+    try {
+      const post = (id) => goG('/notify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ orderId: id }) }, wg);
+      assert.equal((await post(orderId)).status, 202);
+      assert.equal((await post(orderId)).status, 204, '같은 주문은 한 번만');
+      assert.equal((await post(0)).status, 400);
+      assert.equal((await goG('/notify', { method: 'GET' }, wg)).status, 405);
+    } finally { globalThis.fetch = before; }
+    assert.equal(pushes.length, 1);
+    const { init } = pushes[0];
+    assert.equal(init.headers['Content-Encoding'], 'aes128gcm');
+    // VAPID: aud는 푸시 서비스 origin, sub는 미러 주소, 서명은 가게가 올린 VAPID 키로
+    const [, jwt, kk] = init.headers.Authorization.match(/^vapid t=([^,]+), k=(.+)$/);
+    const [h64, c64, sig64] = jwt.split('.');
+    const claims = JSON.parse(new TextDecoder().decode(b64u.dec(c64)));
+    assert.equal(claims.aud, 'https://fcm.googleapis.com');
+    assert.equal(claims.sub, origin);
+    const vpub = await crypto.subtle.importKey('raw', b64u.dec(kk), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify']);
+    assert.ok(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, vpub, b64u.dec(sig64), new TextEncoder().encode(`${h64}.${c64}`)), 'VAPID 서명');
+    // 본문(RFC 8291)을 받는 쪽 키로 풀어 본다
+    const body = new Uint8Array(init.body);
+    const salt = body.slice(0, 16);
+    const asPub = body.slice(21, 86);
+    const ct = body.slice(86);
+    const hmac = async (k, dta) => new Uint8Array(await crypto.subtle.sign('HMAC', await crypto.subtle.importKey('raw', k, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']), dta));
+    const hk = async (sa, ikm, info, n) => (await hmac(await hmac(sa, ikm), new Uint8Array([...info, 1]))).slice(0, n);
+    const te = new TextEncoder();
+    const asKey = await crypto.subtle.importKey('raw', asPub, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    const ecdh = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: asKey }, ua.privateKey, 256));
+    const ikm = await hk(authSecret, ecdh, new Uint8Array([...te.encode('WebPush: info\0'), ...uaPub, ...asPub]), 32);
+    const cek = await hk(salt, ikm, te.encode('Content-Encoding: aes128gcm\0'), 16);
+    const nonce = await hk(salt, ikm, te.encode('Content-Encoding: nonce\0'), 12);
+    const plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: nonce }, await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['decrypt']), ct));
+    assert.equal(plain.at(-1), 2);
+    const msg = JSON.parse(new TextDecoder().decode(plain.slice(0, -1)));
+    // 알림 내용은 종류와 주문 번호뿐이다. 문구·주소는 서비스 워커가 정한다(공개 구독이라 내용을 믿지 않는다).
+    assert.deepEqual(msg, { kind: 'order', orderId });
+    console.log('· 가게번호 없는 미러: 체인에서 이 주소를 처음 적은 가게(1)를 찾아 다룸, 선점 시도는 되돌림. /notify → 웹 푸시(VAPID·aes128gcm 확인) 한 번');
+  }
 
   // 2. 검색 노출 파일
   const robots = await (await go('/robots.txt')).text();

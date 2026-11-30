@@ -1,5 +1,7 @@
 // 헤드리스 크롬으로 가게 웹앱을 눌러 본다. 가게와 손님이 각자 브라우저(가상 패스키)를 쓴다.
 // 가게: 패스키 만들기 → 등록 → (손님 주문) → 주문 내용 복호화·금액 확인 → 접수 → 준비 완료 → 코드 확인 → 정산.
+// 가게는 공개 묶음처럼 가게번호가 없는 미러 설정으로 시작한다(작업기록 3.62). 등록 서명 한 번에 미러 주소 적기와 주문 처리 키 등록이 함께 되고,
+// 접수·준비 완료·코드 확인은 패스키 인증 없이 주문 처리 키로 한다.
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { createRequire } from 'node:module';
@@ -25,9 +27,21 @@ try {
   const store = await withPasskey(storeCtx);
   store.on('pageerror', (e) => errors.push('store: ' + e.message));
   store.on('dialog', (dlg) => dlg.accept());
+  // 패스키 인증(navigator.credentials.get) 횟수를 센다. 화면을 다시 불러오면 0부터 다시 센다.
+  await store.addInitScript(() => {
+    window.__gets = 0;
+    window.__creates = 0;
+    const g = navigator.credentials.get.bind(navigator.credentials);
+    const c = navigator.credentials.create.bind(navigator.credentials);
+    navigator.credentials.get = (...a) => { window.__gets++; return g(...a); };
+    navigator.credentials.create = (...a) => { window.__creates++; return c(...a); };
+  });
+  const { storeId: _pin, stores: _pins, ...generic } = d.config;
+  await store.route('**/mirror.json', (r) => r.fulfill({ json: generic }));
   await store.goto(`${d.url}/store`);
   await store.click('#new');
   await store.waitForSelector('#reg', { timeout: 60000 });
+  const atCreate = await store.evaluate(() => ({ creates: window.__creates, gets: window.__gets }));
   const draft = {
     v: 1, seller: { name: '브라우저 분식', bizNo: '111-11-11111', mailOrderNo: '시험', addr: '인천', tel: '032' },
     notify: { ntfy: 'zo-test-browser' }, items: [{ id: 1, name: '떡볶이', desc: '', img: '', opt: [] }], optGroups: [], posted: {},
@@ -36,11 +50,32 @@ try {
   await store.fill('#menu', JSON.stringify(draft));
   await store.click('#reg');
   await store.waitForSelector('text=가게 번호 2', { timeout: 120000 });
-  console.log('· 가게: 패스키 만들기 → 등록(가게 2)');
+  console.log(`· 가게: 패스키 만들기(만들기 ${atCreate.creates}번, PRF 받으려는 인증 ${atCreate.gets}번) → 등록(가게 2)`);
+  // 만들 때 받은 PRF 값(작업기록 3.62)이 나중에 인증으로 받는 값과 같아야 새 기기(패스키 동기화)에서 같은 주문 암호화 키·배달 코드가 나온다.
+  const same = await store.evaluate(async () => {
+    const w = JSON.parse(localStorage.getItem('zo.wallet.store.v1'));
+    const first = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode('direct-order/store/root/v1')));
+    const b = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+    const cred = await navigator.credentials.get({ publicKey: { challenge: crypto.getRandomValues(new Uint8Array(32)), rpId: location.hostname, userVerification: 'required',
+      allowCredentials: [{ type: 'public-key', id: b(w.id) }], extensions: { prf: { eval: { first } } } } });
+    const out = cred.getClientExtensionResults().prf?.results?.first;
+    return { rootSource: w.rootSource, root: w.root, later: out ? Array.from(new Uint8Array(out)) : null };
+  });
+  assert.equal(same.rootSource, 'prf');
+  assert.ok(same.later, '인증으로도 PRF 값이 나온다');
+  assert.equal(keccak256(new Uint8Array(same.later)), same.root, '만들 때 받은 PRF 값 = 나중에 인증으로 받은 값');
+  console.log('· 가게: 만들 때 받은 PRF 값과 나중 인증의 PRF 값이 같다(새 기기에서도 같은 키)');
   // 등록과 같은 서명으로 이 미러의 주문 페이지 버전을 약속했다(명세 2.7·8.2)
   const reader = makeReader(d.config);
   assert.equal((await reader.readStore(2)).pageHash.current, d.pageHash, '등록 때 페이지 버전 약속');
   console.log('· 가게: 등록과 함께 주문 페이지 버전(pageHash) 약속');
+  // 같은 서명으로 이 미러 주소를 가게 2의 것으로 적고, 주문 처리 키를 등록했다. 가게번호 없는 설정이라도 다시 올리라는 안내가 없다.
+  assert.equal(await reader.storeByMirror(d.url), 2, '미러 주소의 첫 가게');
+  const owner2 = (await reader.readStore(2)).owner;
+  assert.ok(await reader.orderKeyOf(owner2), '주문 처리 키 등록');
+  assert.equal(await store.locator('#mirror-config').count(), 0, '다시 올리기 안내 없음');
+  assert.match(await store.locator('#device').textContent(), /인증 없이/);
+  console.log('· 가게: 같은 서명으로 미러 주소 적기·주문 처리 키 등록 → 가게번호 없는 미러에서 바로 가게 2(다시 올리기 없음)');
   // 미러가 가게 2를 아직 다루지 않으면(가게 1만 적힌 설정), 가게번호를 채운 mirror.json 받기가 보인다(사장 경로)
   await store.route('**/mirror.json', (r) => r.fulfill({ json: { ...d.config, stores: [1] } }));
   await store.reload();
@@ -70,6 +105,7 @@ try {
   assert.match(card, /10,000원/);
   assert.match(card, /덜 맵게/);
   await store.screenshot({ path: `${shots}/5-store-new.png`, fullPage: true });
+  const getsBefore = await store.evaluate(() => window.__gets);
   await store.click('button[data-act="accept"]');
   await store.waitForSelector('button[data-act="ready"]', { timeout: 60000 });
   await store.click('button[data-act="ready"]');
@@ -84,6 +120,8 @@ try {
   await store.click('button[data-act="code"]');
   await store.waitForSelector('text=진행 중인 주문이 없습니다', { timeout: 60000 });
   assert.match(await store.locator('text=지난 주문').locator('..').textContent(), /정산 완료/);
+  assert.equal(await store.evaluate(() => window.__gets), getsBefore, '접수·준비 완료·코드 확인에 패스키 인증 0번');
+  console.log('· 가게: 접수·준비 완료·코드 확인 동안 패스키 인증 0번(주문 처리 키)');
   await store.screenshot({ path: `${shots}/6-store-done.png`, fullPage: true });
   console.log('· 가게: 손님 코드 확인 → 정산 완료');
 

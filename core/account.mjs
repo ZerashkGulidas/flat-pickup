@@ -43,6 +43,41 @@ export function encodeWebAuthnSignature({ signature, webauthn }) {
   ]);
 }
 
+// 주문 처리 키(작업기록 3.62): 가게 기기 안의 꺼낼 수 없는 P-256 키(WebCrypto). 계정(ZeroAccount)은 이 키의 서명을
+// 접수·준비 완료·코드 확인만 든 작업에서만 받는다. 서명 형식은 0xd0 || validUntil(6바이트) || r || s(s는 차수의 절반 이하),
+// 서명한 값은 sha256(작업 해시 || validUntil)다. 키 작업은 전용 nonce 열(ORDER_KEY_NONCE_KEY)을 쓰고 가스 기금을 거쳐야 한다.
+const P256_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n;
+const ORDER_KEY_SIG = '0xd0';
+export const ORDER_KEY_NONCE_KEY = 0xd0n;
+const ORDER_KEY_TTL = 15 * 60; // 서명 유효 기한(초). 잠깐 들어온 스크립트가 미리 서명해 둔 작업을 오래 쓰지 못하게 한다.
+
+/** WebCrypto ECDSA(P-256, SHA-256)의 64바이트 서명(r || s)을 계정이 읽는 형식으로. */
+export function encodeOrderKeySignature(raw, validUntil) {
+  const b = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  if (b.length !== 64) throw new Error('주문 처리 키 서명 형식이 아닙니다');
+  let s = BigInt(bytesToHex(b.slice(32)));
+  if (s > P256_N / 2n) s = P256_N - s;
+  return concat([ORDER_KEY_SIG, `0x${BigInt(validUntil).toString(16).padStart(12, '0')}`, bytesToHex(b.slice(0, 32)), `0x${s.toString(16).padStart(64, '0')}`]);
+}
+
+/** WebCrypto 키 쌍으로 주문 처리 키 서명자를 만든다. 브라우저는 꺼낼 수 없는 키를 IndexedDB에 둔다(app/src/orderkey.js). */
+export function webCryptoOrderSigner(privateKey, { ttl = ORDER_KEY_TTL, now = () => Date.now() } = {}) {
+  return {
+    async sign(hash) {
+      const validUntil = BigInt(Math.floor(now() / 1000) + ttl);
+      const msg = concat([hash, `0x${validUntil.toString(16).padStart(12, '0')}`]);
+      const raw = await globalThis.crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, privateKey, hexToBytes(msg));
+      return encodeOrderKeySignature(new Uint8Array(raw), validUntil);
+    },
+  };
+}
+
+/** WebCrypto 공개키를 (x, y)로. */
+export async function orderKeyXY(publicKey) {
+  const raw = new Uint8Array(await globalThis.crypto.subtle.exportKey('raw', publicKey));
+  return [bytesToHex(raw.slice(1, 33)), bytesToHex(raw.slice(33, 65))];
+}
+
 /** 견적용 가짜 서명. 실제 서명과 길이·모양이 같아야 가스 견적이 맞는다. */
 function stubSignature() {
   const cdj = `{"type":"webauthn.get","challenge":"${'A'.repeat(43)}","origin":"https://order.example.invalid","crossOrigin":false}`;
@@ -54,8 +89,10 @@ function stubSignature() {
  * @param client  체인 읽기용 viem 클라이언트(chain 포함)
  * @param owner   viem의 WebAuthn 계정(toWebAuthnAccount). 브라우저는 navigator.credentials, 시험은 가짜 인증기
  * @param factory ZeroAccountFactory 주소
+ * @param orderSigner (선택) 주문 처리 키 서명자(webCryptoOrderSigner). 주면 이 계정 객체는 패스키 대신 이 키로 서명한다.
+ *                접수·준비 완료·코드 확인만 보낼 때 쓴다. 그 밖의 호출은 계정이 검증에서 거부한다.
  */
-export async function toZeroAccount({ client, owner, factory, entryPointAddress = ENTRY_POINT }) {
+export async function toZeroAccount({ client, owner, factory, entryPointAddress = ENTRY_POINT, orderSigner }) {
   const [qx, qy] = splitPublicKey(owner.publicKey);
   const entryPoint = { abi: entryPoint08Abi, address: entryPointAddress, version: '0.8' };
   return toSmartAccount({
@@ -70,7 +107,8 @@ export async function toZeroAccount({ client, owner, factory, entryPointAddress 
     },
     async getNonce() {
       const address = await this.getAddress();
-      return client.readContract({ address: entryPointAddress, abi: entryPoint08Abi, functionName: 'getNonce', args: [address, 0n] });
+      // 주문 처리 키 작업은 전용 nonce 열을 쓴다(패스키 작업의 순번을 건드리지 않게, 작업기록 3.62).
+      return client.readContract({ address: entryPointAddress, abi: entryPoint08Abi, functionName: 'getNonce', args: [address, orderSigner ? ORDER_KEY_NONCE_KEY : 0n] });
     },
     async encodeCalls(calls) {
       const executions = calls.map((c) => ({ target: c.to, value: c.value ?? 0n, callData: c.data ?? '0x' }));
@@ -85,7 +123,7 @@ export async function toZeroAccount({ client, owner, factory, entryPointAddress 
       return executions.map((e) => ({ to: e.target, value: e.value, data: e.callData }));
     },
     async getStubSignature() {
-      return stubSignature();
+      return orderSigner ? concat([ORDER_KEY_SIG, `0x${'00ffffffffff'}`, `0x${'7f'.repeat(32)}`, `0x${'3f'.repeat(32)}`]) : stubSignature();
     },
     async sign() {
       throw new Error('이 계정은 메시지 서명을 쓰지 않습니다');
@@ -102,6 +140,7 @@ export async function toZeroAccount({ client, owner, factory, entryPointAddress 
       const hash = getUserOperationHash({
         chainId, entryPointAddress, entryPointVersion: '0.8', userOperation: { ...userOperation, sender: address },
       });
+      if (orderSigner) return orderSigner.sign(hash);
       return encodeWebAuthnSignature(await owner.sign({ hash }));
     },
   });

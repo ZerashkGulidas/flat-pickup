@@ -15,5 +15,6 @@ site/out/
 mirror/dist-watch/
 mirror/rehearsal/
 brands/*/out/
+mirror/dist-generic/
 site/out/
 release-build/

@@ -1,11 +1,14 @@
 // 가게 웹앱(명세 5.2). G1 등록, G2 주문(접수 1회), G3 준비 완료, G4 코드 확인(QR 스캔), G5 예외, G6 관리.
 // 주문 내용은 가게 패스키의 PRF에서 만든 키로만 풀린다. 총액은 손님 페이지와 같은 코드(core/order.mjs)로 다시 계산한다.
 import { bytesToHex, encodeFunctionData, toHex } from 'viem';
-import { priceLines, decodeContent, orderHash, STATUS, PAYMENT, RECOMMENDED, servesStore, splitLinks, LINK_NAMES } from '../../core/order.mjs';
+import { priceLines, decodeContent, orderHash, STATUS, PAYMENT, RECOMMENDED, servesStore, mirrorStores, mirrorKey, canonicalMirror, splitLinks, LINK_NAMES } from '../../core/order.mjs';
+import { subscribeThisDevice } from '../../core/webpush.mjs';
+import { createOrderKey, orderSignerFor, loadOrderKey, webCryptoOrderSigner } from './orderkey.js';
+import { scanQr } from './qr.js';
 import { unseal, keyPairFromSeed } from '../../core/seal.mjs';
 import { registryAbi, escrowAbi } from '../../core/abi.mjs';
 import { walletStore, connect, readFactoryAddressWith } from './wallet.js';
-import { $, esc, won, kst, left, loadConfig, busy } from './ui.js';
+import { $, esc, won, kst, left, loadConfig, resetConfig, busy } from './ui.js';
 import { PAGE_BUILD_PATH } from '../../core/page-build.mjs';
 
 /** 이 미러가 내는 주문 페이지 빌드 해시(/page-build.json, 명세 8.2). 없으면 null. */
@@ -18,13 +21,25 @@ let BRAND = {}; // 미러의 brand.json(loadConfig가 읽는다)
 const wallets = walletStore('store', { rpName: () => BRAND.name });
 const STORE_KEY = 'zo.store.id.v1';
 const ZERO32 = toHex(0, { size: 32 });
+const ACCOUNT_ABI = [{ type: 'function', name: 'setOrderKey', inputs: [{ type: 'bytes32' }, { type: 'bytes32' }], outputs: [], stateMutability: 'nonpayable' }];
+const setOrderKeyCall = (acct, x, y) => ({ to: acct.address, data: encodeFunctionData({ abi: ACCOUNT_ABI, functionName: 'setOrderKey', args: [x, y] }) });
+const pushTargetCall = (reader, storeId, target) => call(reader.reg, 'addPushTarget', [BigInt(storeId), bytesToHex(new TextEncoder().encode(JSON.stringify(target)))]);
+
+/** 검색엔진에 가게 페이지를 알린다(IndexNow, 빙·네이버 등). 사장이 할 일이 없다(작업기록 3.59). 응답은 읽지 않는다(no-cors). */
+function pingIndexNow(config, storeId) {
+  if (!config.indexNowKey) return;
+  const url = `${location.origin}/s/${storeId}/`;
+  fetch(`https://api.indexnow.org/indexnow?url=${encodeURIComponent(url)}&key=${encodeURIComponent(config.indexNowKey)}`, { mode: 'no-cors' }).catch(() => {});
+}
 
 async function main() {
-  const { config, reader, brand } = await loadConfig();
+  const { config, rawConfig, reader, brand } = await loadConfig();
   BRAND = brand || {};
   const w = wallets.load();
   if (!w) return welcome(config, reader);
   const acct = await connect(config, reader, w);
+  // 이 기기의 주문 처리 키가 체인에 등록된 키와 같으면 접수·준비 완료·코드 확인은 인증 없이 그 키로 보낸다(작업기록 3.62).
+  try { const signer = await orderSignerFor(acct.address, reader); if (signer) await acct.setOrderSigner(signer); } catch {}
   const keys = await keyPairFromSeed(w.root);
   let storeId = Number(localStorage.getItem(STORE_KEY)) || 0;
   if (!storeId) {
@@ -33,7 +48,7 @@ async function main() {
     if (storeId) localStorage.setItem(STORE_KEY, String(storeId));
   }
   if (!storeId) return registerPage(config, reader, acct, keys);
-  const ctx = { config, reader, acct, keys, storeId };
+  const ctx = { config, rawConfig, reader, acct, keys, storeId };
   if (location.pathname.startsWith('/store/manage')) return managePage(ctx);
   return ordersPage(ctx);
 }
@@ -60,7 +75,6 @@ function welcome(config, reader) {
 const SAMPLE = {
   v: 1,
   seller: { name: '상호 OO점', bizNo: '000-00-00000', mailOrderNo: '제0000-지역-0000호', addr: '주소', tel: '전화' },
-  notify: { ntfy: 'zo-' + Math.random().toString(36).slice(2, 12) },
   items: [{ id: 1, name: '메뉴 이름', desc: '', img: '', opt: [] }],
   optGroups: [],
   posted: {},
@@ -79,8 +93,32 @@ function registerPage(config, reader, acct, keys) {
     <div class="row">결제 <label><input type="checkbox" id="pInStore" checked> 매장 결제</label> <label><input type="checkbox" id="pPg"> PG 선결제(메뉴에 payLink 필요)</label>
       지역 코드 <input id="region" type="number" value="0" size="6"></div>
     <div class="row"><label><input type="checkbox" id="pFirst"> 처음 주문하는 손님은 선결제만(노쇼가 잦을 때. 나중에 관리 화면에서 바로 켜고 끌 수 있습니다)</label></div>
+    <h2>새 주문 알림</h2>
+    <p class="muted">이 휴대폰으로 새 주문과 보안 알림을 받습니다(웹 푸시). 아이폰은 홈 화면에 추가한 뒤 그 아이콘으로 열어야 켤 수 있습니다. 나중에 켜도 됩니다.</p>
+    <p><button class="ghost" id="push">이 휴대폰에서 알림 켜기</button> <span id="push-state" class="muted"></span></p>
+    <div id="claim" class="note" hidden></div>
     <p><button id="reg">등록하기(패스키 서명)</button></p><div id="err" class="bad"></div>
     <div class="muted">등록과 이후 모든 처리의 수수료(가스)는 가스 기금이 냅니다. ${esc(BRAND.name || '프로토콜')} 수수료는 0원입니다.</div></div>`;
+  // 이 미러 주소를 다른 가게가 먼저 적었는지(선점) 본다. 설정에 가게번호를 적은 미러는 보지 않는다(작업기록 3.62).
+  const pinned = mirrorStores(config).length > 0;
+  const block = (html) => { const c = $('#claim'); c.hidden = false; c.innerHTML = html; $('#reg').disabled = true; };
+  const canon = canonicalMirror(location.origin);
+  // 배포별 주소(hash.name.pages.dev)나 자기 도메인에서 등록하면 패스키가 그 주소에 묶이고, 미러 주소를 자동으로 적을 수 없다(작업기록 3.62).
+  if (!pinned && !canon) block(`이 주소(<code>${esc(location.origin)}</code>)에서는 가게를 자동으로 연결하지 않습니다. Cloudflare 프로젝트의 <code>이름.pages.dev</code> 주소에서 <code>/store</code>를 열어 등록하세요.`);
+  else if (!pinned && canon.alias) block(`이 주소는 배포마다 생기는 주소입니다. 패스키가 이 주소에 묶이므로 <a href="${esc(canon.origin)}/store">${esc(canon.origin)}/store</a>에서 등록하세요.`);
+  else if (!pinned) {
+    reader.storeByMirror(location.origin).then((taken) => {
+      if (!taken) return;
+      block(`이 주소(<code>${esc(location.origin)}</code>)는 이미 가게 ${taken}이 먼저 적었습니다. 여기서 등록하면 손님 주문 페이지가 열리지 않습니다.
+        Cloudflare에서 다른 이름으로 프로젝트를 새로 만들어 같은 묶음을 올리고, 그 주소의 <code>/store</code>에서 다시 시작하세요.`);
+    }).catch(() => {});
+  }
+  let pushTarget = null;
+  $('#push').onclick = async () => {
+    $('#err').textContent = '';
+    try { pushTarget = stripReused(await subscribeThisDevice()); $('#push-state').textContent = '켜짐(등록할 때 함께 올립니다)'; $('#push').disabled = true; }
+    catch (e) { $('#err').textContent = e.message; }
+  };
   $('#reg').onclick = async () => {
     $('#err').textContent = '';
     let draft;
@@ -105,14 +143,24 @@ function registerPage(config, reader, acct, keys) {
       const body = bytesToHex(new TextEncoder().encode(JSON.stringify(split.menu)));
       const linksBody = bytesToHex(new TextEncoder().encode(JSON.stringify(split.links)));
       const calls = [call(reader.reg, 'registerWithLinks', [body, items, opts, Number($('#region').value), keys.publicKey, params, linksBody])];
-      // 주문 페이지 버전(명세 2.7·8.2): 이 미러의 빌드 해시를 같은 서명으로 약속한다. 새 가게번호는 지금 가게 수 + 1이다.
+      // 같은 서명 한 번으로 함께 하는 일(작업기록 3.62). 새 가게번호는 지금 가게 수 + 1이다.
       // 그 사이 다른 가게가 먼저 등록하면 묶음 전체가 실패하고, 다시 누르면 된다.
+      const next = (await reader.pub.readContract({ ...reader.reg, functionName: 'storeCount' })) + 1n;
+      // ① 주문 페이지 버전(명세 2.7·8.2): 이 미러의 빌드 해시를 약속한다.
       const ph = await mirrorPageHash();
-      if (ph) {
-        const next = (await reader.pub.readContract({ ...reader.reg, functionName: 'storeCount' })) + 1n;
-        calls.push(call(reader.reg, 'setPageHash', [next, ph]));
-      }
+      if (ph) calls.push(call(reader.reg, 'setPageHash', [next, ph]));
+      // ② 이 미러 주소를 이 가게의 것으로 적는다. 미러가 가게번호를 체인에서 찾으므로 미러를 다시 올리지 않는다.
+      if (!pinned) calls.push(call(reader.reg, 'claimMirror', [next, mirrorKey(location.origin)]));
+      // ③ 새 주문 알림 받을 곳(웹 푸시)
+      if (pushTarget) calls.push(pushTargetCall(reader, next, pushTarget));
+      // ④ 주문 처리 키: 이 기기 안의 꺼낼 수 없는 키. 접수·준비 완료·코드 확인을 인증 없이 한다.
+      const ok = await createOrderKey(acct.address);
+      calls.push(setOrderKeyCall(acct, ok.x, ok.y));
       await acct.send(calls);
+      await acct.setOrderSigner(webCryptoOrderSigner(ok.privateKey));
+      localStorage.setItem(STORE_KEY, String(next));
+      resetConfig();
+      if (!pinned || mirrorStores(config).includes(Number(next))) pingIndexNow(config, next);
       main();
     } catch (e) { done(); $('#err').textContent = e.message; }
   };
@@ -154,17 +202,64 @@ function wireCancelLinks(ctx, after) {
 
 // 가게가 미러를 먼저 올리고(가게번호 모름) 등록한 뒤에는, 미러 설정에 가게번호를 적어 다시 올려야 손님 주문 페이지가 열린다(명세 7.2 가게별 미러).
 // 사장이 JSON을 손으로 고치지 않게, 가게번호를 채운 mirror.json을 내려받게 한다(리허설 사장 경로, 작업기록 3.53).
-function mirrorConfigCard(config, storeId) {
+// 등록 묶음이 이 미러 주소를 가게의 것으로 적으므로(작업기록 3.62) 보통은 이 카드가 뜨지 않는다. 남이 주소를 먼저 적었거나(선점)
+// 설정에 다른 가게번호를 적은 미러일 때만 뜬다. 그때는 가게번호를 넣은 설정으로 다시 올리는 길을 남긴다.
+function mirrorConfigCard(config, storeId, rawConfig) {
   if (servesStore(config, storeId)) return '';
-  const url = URL.createObjectURL(new Blob([JSON.stringify({ ...config, stores: undefined, storeId }, null, 2)], { type: 'application/json' }));
-  return `<div class="card note" id="mirror-config"><b>손님 주문 페이지를 열려면 한 번 더 올려야 합니다.</b>
-    이 미러는 아직 가게 ${storeId}를 다루지 않습니다. 아래 파일을 받아 미러 폴더의 <code>mirror.json</code>을 바꾸고, 같은 Cloudflare 프로젝트에 폴더를 다시 올리세요.
+  const base = rawConfig || config;
+  const url = URL.createObjectURL(new Blob([JSON.stringify({ ...base, stores: undefined, storeId }, null, 2)], { type: 'application/json' }));
+  return `<div class="card note" id="mirror-config"><b>이 주소에서는 손님 주문 페이지가 열리지 않습니다.</b>
+    이 미러 주소를 다른 가게가 먼저 적었거나, 이 미러 설정이 다른 가게번호를 가리킵니다. Cloudflare에서 다른 이름으로 프로젝트를 새로 만들어 같은 묶음을 올리는 것이 가장 쉽습니다.
+    이 주소를 꼭 써야 하면 아래 파일로 미러 폴더의 <code>mirror.json</code>을 바꿔 같은 프로젝트에 다시 올리세요.
     <p><a class="button" href="${url}" download="mirror.json">가게번호 ${storeId}를 넣은 mirror.json 받기</a></p></div>`;
+}
+
+const stripReused = (t) => { const { reused, ...target } = t; return target; };
+
+/** 알림·주문 처리 키 상태 줄(주문 화면 맨 위). */
+async function deviceCard(ctx) {
+  const { reader, acct, storeId } = ctx;
+  const [targets, store, onchainKey, localKey] = await Promise.all([
+    reader.pushTargets(storeId).catch(() => []), reader.readStore(storeId), reader.orderKeyOf(acct.address), loadOrderKey(acct.address),
+  ]);
+  const ntfy = store.menu.notify?.ntfy;
+  // 등록된 키가 이 기기 것이 아니면 알린다. 다른 기기에서 키를 만들었거나(계정당 키 하나, 마지막 기기), 직접 만든 것이 아니면 털린 것이다.
+  const foreign = onchainKey && !acct.usesOrderKey;
+  return `<div class="card small" id="device"><b>새 주문 알림</b> 웹 푸시 ${targets.length}곳${ntfy ? ` · ntfy <code>${esc(ntfy)}</code>` : ''}
+    <button class="ghost" id="push-add">이 기기에서 알림 켜기</button><br>
+    <b>주문 처리</b> ${acct.usesOrderKey ? '이 기기의 주문 처리 키로 접수·준비 완료·코드 확인을 인증 없이 합니다.' : '지금은 접수·준비 완료·코드 확인마다 지문·얼굴 인증을 합니다.'}
+    ${acct.usesOrderKey ? '' : '<button class="ghost" id="ok-add">이 기기에 주문 처리 키 만들기(패스키 서명)</button>'}
+    ${foreign ? `<div class="note bad">다른 기기의 주문 처리 키가 등록돼 있습니다${localKey ? '(이 기기의 키와 다름)' : ''}. 계정당 키는 하나라 마지막으로 만든 기기만 인증 없이 처리합니다. 직접 만든 것이 아니면 "관리"에서 지우세요.</div>` : ''}</div>`;
+}
+function wireDeviceCard(ctx, after) {
+  const { reader, acct, storeId } = ctx;
+  const onErr = (e) => { $('#err').textContent = e.message; };
+  if ($('#push-add')) $('#push-add').onclick = async () => {
+    const done = busy($('#push-add'), '구독 중…');
+    try {
+      const t = await subscribeThisDevice();
+      // 같은 구독이 이미 체인에 있으면 칸을 더 쓰지 않는다(칸은 최대 8개, 빼기 없음).
+      const onchain = await reader.pushTargets(storeId).catch(() => []);
+      if (t.reused && onchain.some((x) => x.e === t.e)) { done(); $('#err').textContent = '이 기기는 이미 알림을 받습니다.'; return; }
+      await acct.send([pushTargetCall(reader, storeId, stripReused(t))]);
+      after();
+    } catch (e) { done(); onErr(e); }
+  };
+  if ($('#ok-add')) $('#ok-add').onclick = async () => {
+    const done = busy($('#ok-add'), '서명 중…');
+    try {
+      const ok = await createOrderKey(acct.address);
+      await acct.send([setOrderKeyCall(acct, ok.x, ok.y)]);
+      await acct.setOrderSigner(webCryptoOrderSigner(ok.privateKey));
+      after();
+    } catch (e) { done(); onErr(e); }
+  };
 }
 
 async function ordersPage(ctx) {
   const { reader, acct, storeId } = ctx;
   let seen = new Set(JSON.parse(sessionStorage.getItem('zo.seen') || '[]'));
+  let device = await deviceCard(ctx).catch(() => '');
   const draw = async () => {
     const store = await reader.readStore(storeId);
     const ids = (await reader.ordersOfStore(storeId, 0, 1000)).map(Number).reverse().slice(0, 30);
@@ -178,8 +273,9 @@ async function ordersPage(ctx) {
     const details = await Promise.all(open.map((o) => openOrder(ctx, store, o)));
     app.innerHTML = `
       <div class="card"><h1>${esc(store.menu.seller?.name)} <span class="pill">${store.active ? '영업 중' : '주문 받지 않음'}</span></h1>
-        <div class="muted">가게 번호 ${storeId} · 새 주문 알림: ntfy 앱에서 <code>${esc(store.menu.notify?.ntfy || '-')}</code> 구독</div></div>
-      ${mirrorConfigCard(ctx.config, storeId)}
+        <div class="muted">가게 번호 ${storeId} · 손님 주문 페이지 <a href="/s/${storeId}/">/s/${storeId}/</a></div></div>
+      ${device}
+      ${mirrorConfigCard(ctx.config, storeId, ctx.rawConfig)}
       ${pendingCard(store)}
       ${open.length ? '' : '<div class="card muted">진행 중인 주문이 없습니다.</div>'}
       ${open.map((o, i) => orderCard(o, details[i], now)).join('')}
@@ -187,6 +283,7 @@ async function ordersPage(ctx) {
       <div id="err" class="bad"></div>`;
     bind(ctx, draw);
     wireCancelLinks(ctx, draw);
+    wireDeviceCard(ctx, async () => { device = await deviceCard(ctx); draw(); });
     // 보안 알림을 누르면 /store#pending으로 온다. 취소 칸으로 바로 보낸다(작업기록 3.45).
     if (location.hash === '#pending') $('#pending')?.scrollIntoView({ block: 'start' });
   };
@@ -215,47 +312,34 @@ function orderCard(o, d, now) {
 function bind(ctx, redraw) {
   const { acct, reader } = ctx;
   const esc_ = reader.esc;
-  const run = async (btn, label, calls) => {
+  const run = async (btn, label, calls, viaOrderKey = false) => {
     const done = busy(btn, label);
-    try { await acct.send(calls); await redraw(); } catch (e) { done(); $('#err').textContent = e.message; }
+    try { await (viaOrderKey ? acct.sendOrder(calls) : acct.send(calls)); await redraw(); } catch (e) { done(); $('#err').textContent = e.message; }
   };
   app.querySelectorAll('button[data-act]').forEach((b) => {
     const id = BigInt(b.dataset.id);
     b.onclick = async () => {
       const act = b.dataset.act;
-      if (act === 'accept') return run(b, '접수 중…', [call(esc_, 'accept', [id, ZERO32])]);
-      if (act === 'ready') return run(b, '처리 중…', [call(esc_, 'markReady', [id])]);
+      // 접수·준비 완료·코드 확인은 주문 처리 키로(있으면 인증 없음). 거절·취소·노쇼·환불 표시는 패스키로.
+      if (act === 'accept') return run(b, '접수 중…', [call(esc_, 'accept', [id, ZERO32])], true);
+      if (act === 'ready') return run(b, '처리 중…', [call(esc_, 'markReady', [id])], true);
       if (act === 'reject') { if (confirm('이 주문을 취소할까요? 손님에게 전액 환불(선결제면 PG 환불 의무)로 기록됩니다.')) return run(b, '취소 중…', [call(esc_, 'storeCancel', [id])]); return; }
       if (act === 'noshow') return run(b, '처리 중…', [call(esc_, 'claimNoShow', [id])]);
       if (act === 'refunded') return run(b, '기록 중…', [call(esc_, 'markRefunded', [id, ZERO32])]);
       if (act === 'code') {
         const v = app.querySelector(`input[data-code="${b.dataset.id}"]`).value.trim();
         if (!/^0x[0-9a-fA-F]{64}$/.test(v)) { $('#err').textContent = '코드 형식이 아닙니다'; return; }
-        return run(b, '확인 중…', [call(esc_, 'submitCode', [id, v])]);
+        return run(b, '확인 중…', [call(esc_, 'submitCode', [id, v])], true);
       }
-      if (act === 'scan') return scan(b, app.querySelector(`div[data-scan="${b.dataset.id}"]`), (code) => run(b, '확인 중…', [call(esc_, 'submitCode', [id, code])]));
+      if (act === 'scan') return scan(b, app.querySelector(`div[data-scan="${b.dataset.id}"]`), (code) => run(b, '확인 중…', [call(esc_, 'submitCode', [id, code])], true));
     };
   });
 }
 
-/** 카메라로 손님 QR을 읽는다(BarcodeDetector). 지원하지 않는 브라우저는 코드 붙여넣기를 쓴다. */
+/** 카메라로 손님 QR을 읽는다(app/src/qr.js: BarcodeDetector가 없으면 jsQR). */
 async function scan(btn, box, onCode) {
-  if (!('BarcodeDetector' in window)) { $('#err').textContent = '이 브라우저는 QR 스캔을 지원하지 않습니다. 손님 화면의 코드를 붙여 넣으세요.'; return; }
-  const video = document.createElement('video');
-  video.setAttribute('playsinline', '');
-  video.style.width = '100%';
-  box.replaceChildren(video);
-  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
-  video.srcObject = stream;
-  await video.play();
-  const det = new BarcodeDetector({ formats: ['qr_code'] });
-  const stop = () => { stream.getTracks().forEach((t) => t.stop()); box.replaceChildren(); };
-  const tick = async () => {
-    const codes = await det.detect(video).catch(() => []);
-    const v = codes.map((c) => c.rawValue).find((x) => /^0x[0-9a-fA-F]{64}$/.test(x));
-    if (v) { stop(); onCode(v); } else if (video.srcObject) requestAnimationFrame(tick);
-  };
-  tick();
+  try { await scanQr(box, /^0x[0-9a-fA-F]{64}$/, onCode); }
+  catch (e) { $('#err').textContent = `${e.message} 손님 화면의 코드를 붙여 넣으세요.`; }
 }
 
 // ---------- G6 관리 ----------
@@ -291,7 +375,12 @@ async function managePage(ctx) {
     ${pendingCard(store)}
     <textarea id="links" rows="7">${esc(JSON.stringify(store.security?.active || { mirrors: [location.origin] }, null, 2))}</textarea>
     <p><button id="save-links">보안 칸 바꾸기(7일 뒤 적용)</button></p>
-    ${served ? '' : `<div class="note">이 미러는 아직 가게 ${storeId}를 다루지 않습니다. 미러 설정(mirror.json)의 storeId에 ${storeId}를 넣어 가게 자신의 미러로 다시 올려야 손님 주문 페이지가 열립니다.</div>`}
+    ${served ? '' : mirrorConfigCard(config, storeId, ctx.rawConfig)}
+    <h2>주문 처리 키</h2>
+    <p class="muted">접수·준비 완료·코드 확인을 지문·얼굴 인증 없이 하게 하는 이 기기 안의 키입니다. 돈이 걸린 일, 취소, 노쇼, 메뉴, 보안 칸은 이 키로 할 수 없습니다.
+      휴대폰을 잃어버렸으면 다른 기기에서 패스키로 키를 지우세요.</p>
+    <p>${acct.usesOrderKey ? '이 기기의 키가 등록돼 있습니다.' : '이 기기의 키가 등록돼 있지 않습니다.'}
+      <button class="ghost" id="ok-clear">등록된 키 지우기(패스키 서명)</button></p>
     <div id="err" class="bad"></div></div>`;
   const run = async (btn, calls) => {
     const done = busy(btn, '서명·전송 중…');
@@ -344,6 +433,7 @@ async function managePage(ctx) {
     try { l = JSON.parse($('#links').value); } catch { $('#err').textContent = '보안 칸 JSON 형식이 맞지 않습니다'; return; }
     run($('#save-links'), [call(reader.reg, 'setLinks', [BigInt(storeId), bytesToHex(new TextEncoder().encode(JSON.stringify(l)))])]);
   };
+  $('#ok-clear').onclick = () => run($('#ok-clear'), [setOrderKeyCall(acct, ZERO32, ZERO32)]);
   wireCancelLinks(ctx, () => managePage(ctx));
 }
 

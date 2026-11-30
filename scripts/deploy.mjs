@@ -18,11 +18,11 @@ const NETWORKS = {
   // 시험넷 값은 파우셋으로 받기 쉬운 양(합계 약 0.005 ETH)에 맞췄다. 주문 1건 가스비가 0.00001 ETH 안팎이라 충전 0.003으로 수백 건이다(추정).
   // 번들러가 더 큰 스테이크를 요구하면 누구나 GasFund.addStake로 더할 수 있다.
   'base-sepolia': { chain: baseSepolia, fund: '0.003', stake: '0.002', unstakeDelay: 86400, newOrderDays: 365,
-    limits: { perAccountDaily: 20, dailyBudget: parseEther('0.01'), maxCostPerOp: parseEther('0.003'), maxFeePerGas: parseGwei('2'), maxCalls: 4 } },
+    limits: { perAccountDaily: 20, dailyBudget: parseEther('0.01'), maxCostPerOp: parseEther('0.003'), maxFeePerGas: parseGwei('2'), maxCalls: 6 } },
   base: { chain: base, fund: '0.02', stake: '0.01', unstakeDelay: 86400, newOrderDays: 270,
-    limits: { perAccountDaily: 20, dailyBudget: parseEther('0.01'), maxCostPerOp: parseEther('0.003'), maxFeePerGas: parseGwei('2'), maxCalls: 4 } },
+    limits: { perAccountDaily: 20, dailyBudget: parseEther('0.01'), maxCostPerOp: parseEther('0.003'), maxFeePerGas: parseGwei('2'), maxCalls: 6 } },
   local: { chain: foundry, fund: '1', stake: '0.1', unstakeDelay: 86400, newOrderDays: 365,
-    limits: { perAccountDaily: 20, dailyBudget: parseEther('1'), maxCostPerOp: parseEther('0.05'), maxFeePerGas: parseGwei('50'), maxCalls: 4 } },
+    limits: { perAccountDaily: 20, dailyBudget: parseEther('1'), maxCostPerOp: parseEther('0.05'), maxFeePerGas: parseGwei('50'), maxCalls: 6 } },
 };
 
 const name = process.env.ZO_NETWORK;

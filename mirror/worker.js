@@ -4,15 +4,17 @@
 // - GET  /s/(번호)/sitemap.xml  : 가게별 sitemap(명세 7.3). 미러 전체 sitemap은 두지 않는다
 // - GET  /s/(번호)/agent.txt    : 에이전트가 읽는 가게 글 판
 // - POST /mcp                   : 원격 MCP(Claude·제미나이 커넥터 주소). 대화 안 카드(/card.html)를 MCP 자원으로 낸다
+// - POST /notify                : 새 주문 웹 푸시(작업기록 3.62). 손님 주문 페이지가 주문 번호를 알리면 체인에서 확인하고 가게가 적은 받을 곳으로 보낸다
 // - /s/*, /me, /store*          : 주문 페이지·가게 웹앱(한 페이지 앱)으로 보냄
-// 이 미러는 mirror.json의 stores(없으면 storeId)에 적은 가게만 다룬다(명세 7.2 가게별 미러). 다른 가게번호는 /s 경로든 /mcp든 404·오류다.
+// 이 미러는 mirror.json의 stores(없으면 storeId)에 적은 가게만 다룬다(명세 7.2 가게별 미러). 둘 다 없으면 체인에서 "이 미러 주소를
+// 처음 적은 가게"(StoreRegistry.storeByMirror)를 찾는다(작업기록 3.62). 다른 가게번호는 /s 경로든 /mcp든 404·오류다.
 // 체인은 /mirror.json의 공개 RPC로 읽는다. 이름(검색 고유어)은 /brand.json에서 읽는다(명세 7.6, 빌드가 고른 이름 묶음을 복사).
 // 코드에는 이름을 적지 않는다. 같은 코드를 다른 이름으로 띄워 시험한다(리허설, 작업기록 3.50).
 import { makeReader } from '../core/chain.mjs';
 import { makeMcpHandler, agentText, conditionsText } from '../core/agent.mjs';
-import { conditionNotes, paymentChoices, servesStore, declaredMirror } from '../core/order.mjs';
+import { conditionNotes, paymentChoices, servesStore, declaredMirror, resolveMirrorStores, withMirrorStores } from '../core/order.mjs';
 import { renderStoreAppPage, storeSitemap } from '../site/render.mjs';
-import { alertPending } from '../core/alert.mjs';
+import { alertPending, pushNewOrder } from '../core/alert.mjs';
 
 const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, mcp-protocol-version, mcp-session-id', 'access-control-allow-methods': 'POST, OPTIONS' };
 const RENDER_HEADER = 'x-mirror-render';
@@ -29,8 +31,13 @@ async function asset(request, env, p) {
   return loaded[p];
 }
 async function ctx(request, env) {
-  const [config, brand] = await Promise.all([asset(request, env, '/mirror.json'), asset(request, env, '/brand.json')]);
-  return { config, brand, reader: makeReader(config, { batch: true }), origin: new URL(request.url).origin };
+  const [raw, brand] = await Promise.all([asset(request, env, '/mirror.json'), asset(request, env, '/brand.json')]);
+  const origin = new URL(request.url).origin;
+  const reader = makeReader(raw, { batch: true });
+  // 설정에 가게번호가 없으면 체인에서 찾는다. 못 읽으면 다루는 가게가 없는 것으로 둔다(가게 경로는 체인을 다시 읽다 503이 된다).
+  let stores = [];
+  try { stores = await resolveMirrorStores(raw, reader, origin, { negativeMs: 30_000 }); } catch {}
+  return { config: withMirrorStores(raw, stores), brand, reader, origin };
 }
 
 /** 한국 시간 ISO 글("2026-11-28T12:00:00+09:00"). 렌더러가 글자만 잘라 쓴다. */
@@ -79,8 +86,8 @@ const notServed = (sub) => (sub === 'agent.txt'
 
 // 가게 감시 ①(작업기록 3.45): 가게 페이지·글 판을 그리며 대기 중인 보안 칸·암호화 키 변경을 보면, 지금 적용 중인 알림 칸으로
 // 사장에게 하루 한 번 알린다(core/alert.mjs). 응답은 기다리지 않는다.
-function watch(raw, origin, exec, brand) {
-  const p = alertPending(raw, { origin, brand }).catch(() => {});
+function watch(raw, origin, exec, brand, reader) {
+  const p = alertPending(raw, { origin, brand, pushTargets: () => reader.pushTargets(raw.storeId) }).catch(() => {});
   if (exec?.waitUntil) exec.waitUntil(p);
   return p;
 }
@@ -91,7 +98,7 @@ async function storeRoute(request, env, id, sub, exec) {
   try {
     if (sub === 'agent.txt') {
       const raw = await c.reader.readStore(id);
-      watch(raw, c.origin, exec, c.brand);
+      watch(raw, c.origin, exec, c.brand, c.reader);
       return new Response(agentText(raw, c.origin, c.brand), { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=60' } });
     }
     if (sub === 'sitemap.xml') {
@@ -100,7 +107,7 @@ async function storeRoute(request, env, id, sub, exec) {
       return new Response(storeSitemap({ baseUrl: c.origin }, { storeId: id }), { headers: { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600', [RENDER_HEADER]: 'mirror' } });
     }
     const [raw, now] = await Promise.all([c.reader.readStore(id), c.reader.now()]);
-    watch(raw, c.origin, exec, c.brand);
+    watch(raw, c.origin, exec, c.brand, c.reader);
     const html = renderStoreAppPage(c.brand, { baseUrl: c.origin, hostingOperator: c.config.hostingOperator, hideDocsLink: !!c.config.hideDocsLink }, pageStore(raw, c, now), { noindex: !!c.config.noindex });
     return new Response(html, { headers: { 'content-type': HTML, 'cache-control': 'public, max-age=60', [RENDER_HEADER]: 'mirror' } });
   } catch (e) {
@@ -110,9 +117,36 @@ async function storeRoute(request, env, id, sub, exec) {
   }
 }
 
+// 새 주문 웹 푸시(작업기록 3.62). 아무나 부를 수 있으므로 체인에서 주문이 이 미러의 가게 것이고 아직 접수 전인지 확인하고,
+// 같은 주문은 한 번만 보낸다(캐시 API, 같은 격리 안에서는 메모리). 받을 곳은 가게가 체인에 적은 것뿐이다.
+const pushedHere = new Set();
+async function notifyRoute(request, env, exec) {
+  let orderId;
+  try { orderId = Number((await request.json()).orderId); } catch {}
+  if (!Number.isInteger(orderId) || orderId <= 0) return new Response('주문 번호가 필요합니다', { status: 400 });
+  const c = await ctx(request, env);
+  let o;
+  try { o = await c.reader.readOrder(orderId); } catch { return new Response('체인을 읽지 못했습니다', { status: 503 }); }
+  if (!servesStore(c.config, Number(o.storeId))) return new Response('이 미러가 다루지 않는 가게입니다', { status: 404 });
+  if (![1, 2].includes(Number(o.status))) return new Response('새 주문이 아닙니다', { status: 409 });
+  const key = `${c.origin}/__zo/notify/${orderId}`;
+  if (pushedHere.has(key)) return new Response(null, { status: 204 });
+  const cache = globalThis.caches?.default;
+  try { if (cache && await cache.match(key)) { pushedHere.add(key); return new Response(null, { status: 204 }); } } catch {}
+  pushedHere.add(key);
+  try { if (cache) await cache.put(key, new Response('1', { headers: { 'cache-control': 'public, max-age=86400' } })); } catch {}
+  const p = c.reader.pushTargets(Number(o.storeId)).then((t) => pushNewOrder(t, orderId, c.origin, c.brand)).catch(() => {});
+  if (exec?.waitUntil) exec.waitUntil(p); else await p;
+  return new Response(null, { status: 202 });
+}
+
 export default {
   async fetch(request, env, exec) {
     const url = new URL(request.url);
+    if (url.pathname === '/notify') {
+      if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: { allow: 'POST' } });
+      return notifyRoute(request, env, exec);
+    }
     if (url.pathname === '/mcp') {
       if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
       if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: { allow: 'POST', ...CORS } });

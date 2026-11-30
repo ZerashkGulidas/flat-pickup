@@ -3,9 +3,11 @@
 import { createPublicClient, http, fallback, defineChain, hexToBytes, decodeEventLog } from 'viem';
 import { base, baseSepolia, foundry } from 'viem/chains';
 import { registryAbi, escrowAbi } from './abi.mjs';
-import { applyLinks, changedLinkNames } from './order.mjs';
+import { applyLinks, changedLinkNames, mirrorKey } from './order.mjs';
+import { parsePushTarget } from './webpush.mjs';
 
 const KNOWN = { [base.id]: base, [baseSepolia.id]: baseSepolia, [foundry.id]: foundry };
+const ACCOUNT_ABI = [{ type: 'function', name: 'orderKey', stateMutability: 'view', inputs: [], outputs: [{ type: 'bytes32' }, { type: 'bytes32' }] }];
 
 export function chainOf(config) {
   return KNOWN[config.chainId] ?? defineChain({
@@ -98,5 +100,20 @@ export function makeReader(config, { batch = false } = {}) {
     return null;
   }
 
-  return { pub, chain, reg, esc, readStore, readOrder, sealedContentOf, ordersOfCustomer, ordersOfStore, relationOf, now, storeExists, orderIdFromLogs };
+  /** 이 미러 주소를 처음 적은 가게번호(없으면 0, 작업기록 3.62). */
+  const storeByMirror = async (origin) => { const k = mirrorKey(origin); return k ? Number(await read(reg, 'storeByMirror', [k])) : 0; };
+  /** 웹 푸시 받을 곳(형식이 맞는 것만). */
+  async function pushTargets(storeId) {
+    const list = await read(reg, 'pushTargetsOf', [BigInt(storeId)]);
+    return list.map((hex) => { try { return parsePushTarget(JSON.parse(new TextDecoder().decode(hexToBytes(hex)))); } catch { return null; } }).filter(Boolean);
+  }
+  /** 계정의 주문 처리 키(작업기록 3.62). 계정이 아직 없거나 키가 없으면 null. */
+  async function orderKeyOf(account) {
+    try {
+      const [x, y] = await pub.readContract({ address: account, abi: ACCOUNT_ABI, functionName: 'orderKey' });
+      return /^0x0{64}$/.test(x) && /^0x0{64}$/.test(y) ? null : { x, y };
+    } catch { return null; }
+  }
+
+  return { pub, chain, reg, esc, readStore, readOrder, sealedContentOf, ordersOfCustomer, ordersOfStore, relationOf, now, storeExists, orderIdFromLogs, storeByMirror, pushTargets, orderKeyOf };
 }

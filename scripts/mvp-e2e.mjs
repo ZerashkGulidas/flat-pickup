@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { bytesToHex, decodeEventLog, keccak256, encodeFunctionData, toHex } from 'viem';
 import { startLocal } from './mvp-local.mjs';
-import { toZeroAccount, sendCalls, gasFundPaymaster, zeroBundlerClient } from '../core/account.mjs';
+import { toZeroAccount, sendCalls, gasFundPaymaster, zeroBundlerClient, webCryptoOrderSigner, orderKeyXY } from '../core/account.mjs';
 import { fakePasskey } from '../core/test-passkey.mjs';
 import { paymentChoices } from '../core/order.mjs';
 import { encodeContent, orderHash, seal, unseal, decodeContent, priceLines, sodium, randomHex } from '../lib/common.mjs';
@@ -98,6 +98,33 @@ try {
   await send(customer, [{ to: esc.address, data: encodeFunctionData({ ...esc, functionName: 'cancel', args: [o2.orderId] }) }]);
   assert.equal((await pub.readContract({ ...esc, functionName: 'getOrder', args: [o2.orderId] })).status, 7); // Refunded
   log('주문', o2.orderId, '수락 뒤 손님 취소: 환불 상태로 기록');
+
+  // 주문 처리 키(작업기록 3.62): 패스키로 한 번 키를 등록하면, 접수·준비 완료·코드 확인은 지문·얼굴 인증 없이 기기 키로 서명한다
+  step = '주문 처리 키 등록(패스키)';
+  const okPair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  const [okX, okY] = await orderKeyXY(okPair.publicKey);
+  const ACCOUNT = [{ type: 'function', name: 'setOrderKey', inputs: [{ type: 'bytes32' }, { type: 'bytes32' }], outputs: [], stateMutability: 'nonpayable' },
+    { type: 'function', name: 'orderKey', inputs: [], outputs: [{ type: 'bytes32' }, { type: 'bytes32' }], stateMutability: 'view' }];
+  await send(storeKey, [{ to: storeKey.address, data: encodeFunctionData({ abi: ACCOUNT, functionName: 'setOrderKey', args: [okX, okY] }) }]);
+  assert.deepEqual(await pub.readContract({ address: storeKey.address, abi: ACCOUNT, functionName: 'orderKey' }), [okX, okY]);
+  const storeOrderKey = await toZeroAccount({ client: pub, owner: storeKey.owner, factory: info.factory, orderSigner: webCryptoOrderSigner(okPair.privateKey) });
+  assert.equal(storeOrderKey.address, storeKey.address);
+  step = '세 번째 주문';
+  const o3 = await placeOrder([{ itemId: 1, qty: 1, optIds: [] }]);
+  step = '접수(주문 처리 키)';
+  await send(storeOrderKey, [{ to: esc.address, data: encodeFunctionData({ ...esc, functionName: 'accept', args: [o3.orderId, toHex(0, { size: 32 })] }) }]);
+  step = '준비 완료(주문 처리 키)';
+  await send(storeOrderKey, [{ to: esc.address, data: encodeFunctionData({ ...esc, functionName: 'markReady', args: [o3.orderId] }) }]);
+  step = '코드 확인(주문 처리 키)';
+  await send(storeOrderKey, [{ to: esc.address, data: encodeFunctionData({ ...esc, functionName: 'submitCode', args: [o3.orderId, o3.code] }) }]);
+  assert.equal((await pub.readContract({ ...esc, functionName: 'getOrder', args: [o3.orderId] })).status, 6);
+  // 같은 키로 영업 끄기(레지스트리)는 번들러가 받지 않는다(계정 검증 실패)
+  await assert.rejects(
+    sendCalls(bundler, storeOrderKey, [{ to: reg.address, data: encodeFunctionData({ ...reg, functionName: 'setActive', args: [storeId, false] }) }], { paymaster }),
+    /AA24|signature|validation/i,
+  );
+  assert.equal(await pub.readContract({ ...reg, functionName: 'isActive', args: [storeId] }), true);
+  log('주문 처리 키: 접수 → 준비 완료 → 코드 확인을 인증 없이, 다른 호출은 거부');
 
   // 첫 손님 선결제만(작업기록 3.49): 가게가 켜면 바로 적용, 첫 손님의 매장 결제는 거부, 화면도 매장 결제를 내지 않는다
   step = '첫 손님 선결제만';

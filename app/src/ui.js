@@ -1,5 +1,5 @@
 // 화면 공용: 설정 읽기, 표시 형식, 사진(해시 확인).
-import { won, kst } from '../../core/order.mjs';
+import { won, kst, resolveMirrorStores, withMirrorStores } from '../../core/order.mjs';
 import { makeReader } from '../../core/chain.mjs';
 import { josa } from '../../site/render.mjs';
 
@@ -17,10 +17,16 @@ export async function loadConfig() {
     const config = await r.json();
     let brand = { name: '', keyword: '', skillName: 'store' };
     try { const b = await fetch('/brand.json'); if (b.ok) brand = await b.json(); } catch {}
-    cached = { config, brand, reader: makeReader(config) };
+    const reader = makeReader(config);
+    // 설정에 가게번호가 없으면 체인의 "이 미러 주소를 처음 적은 가게"로 찾는다(작업기록 3.62). 못 읽으면 설정 그대로 둔다.
+    let stores = [];
+    try { stores = await resolveMirrorStores(config, reader, location.origin); } catch {}
+    cached = { config: withMirrorStores(config, stores), rawConfig: config, brand, reader };
   }
   return cached;
 }
+/** 등록 직후처럼 이 미러의 가게가 바뀌었을 때 설정을 다시 읽게 한다. */
+export function resetConfig() { cached = undefined; }
 
 export function left(t, now) {
   const s = Number(t) - now;

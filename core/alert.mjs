@@ -1,9 +1,12 @@
-// 가게 감시와 ntfy 알림(작업기록 3.45). 브라우저·Node·Workers 공용.
-// - 새 주문 알림과 보안 알림은 가게가 등록 때 이미 구독한 ntfy 주제(보안 칸 notify) 하나로 간다. 사장이 새로 구독하거나 설정할 것은 없다.
+// 가게 감시와 알림(작업기록 3.45·3.62). 브라우저·Node·Workers 공용.
+// - 알림은 두 길로 간다. 웹 푸시(가게 웹앱에서 "알림 켜기", 체인의 받을 곳 목록, 미러 함수가 보낸다)가 기본이고,
+//   ntfy 주제(보안 칸 notify, 선택)는 원하는 가게만 쓴다.
 // - 보안 알림: 보안 칸·암호화 키에 대기 중인 변경이 보이면 "지금 적용 중인" 알림 칸으로 알린다. 도둑이 알림 칸을 바꿔도 그 변경은
 //   7일 대기라, 알림은 주인에게 간다. 누르면 가게 웹앱의 취소 화면(/store#pending)이 열린다. 하루 한 번만 보낸다.
 // - ntfy는 HTTP 헤더에 한글을 넣으면 fetch가 거부하므로(헤더는 ISO-8859-1만), 본문 JSON으로 게시한다(ntfy "Publish as JSON").
 //   JSON을 Content-Type 없이 보내 브라우저에서도 사전 요청(preflight) 없이 나간다.
+
+import { sendPushAll } from './webpush.mjs';
 
 /** 메뉴 본문의 notify({ ntfy, server })에서 게시 대상. 형식이 맞지 않으면 null. */
 export function ntfyTarget(notify) {
@@ -34,10 +37,13 @@ const sentHere = new Map();
  * store: core/chain.mjs readStore 결과. origin: 가게 웹앱을 열 주소(미러). cache: Cloudflare 캐시 API(caches.default), 없으면 메모리.
  * 돌려주는 값: 'sent' | 'already' | 'none'(대기 없음) | 'no-topic' | 'failed'
  */
-export async function alertPending(store, { origin, brand, cache = globalThis.caches?.default, now = Date.now(), fetchFn = fetch } = {}) {
+export async function alertPending(store, { origin, brand, cache = globalThis.caches?.default, now = Date.now(), fetchFn = fetch, pushTargets } = {}) {
   const sec = store.security;
   if (!sec?.pendingAt) return 'none';
-  if (!ntfyTarget(store.menu.notify)) return 'no-topic';
+  // 웹 푸시 받을 곳은 대기 변경이 있을 때만 읽는다(가게 페이지마다 체인을 더 읽지 않게). pushTargets: 배열이나 그것을 돌려주는 함수.
+  let targets = [];
+  try { targets = (typeof pushTargets === 'function' ? await pushTargets() : pushTargets) || []; } catch {}
+  if (!ntfyTarget(store.menu.notify) && !targets.length) return 'no-topic';
   const base = (store.menu.mirror || origin || '').replace(/\/$/, '');
   const key = `${origin || base}/__zo/alert/${store.storeId}/${sec.pendingAt}/${kstDay(now)}`;
   if (sentHere.has(key)) return 'already';
@@ -45,17 +51,22 @@ export async function alertPending(store, { origin, brand, cache = globalThis.ca
   sentHere.set(key, 1);
   try { if (cache) await cache.put(key, new Response('1', { headers: { 'cache-control': 'public, max-age=90000' } })); } catch {}
   const what = sec.changed?.length ? sec.changed.join(', ') : '보안 칸';
-  const ok = await ntfyPublish(store.menu.notify, {
-    title: `${brand?.name ? `${brand.name} ` : ''}보안 알림`,
-    message: `${store.menu.seller?.name || `가게 ${store.storeId}`}: ${what} 변경이 ${kstMinute(sec.pendingAt)}에 적용됩니다. 직접 바꾼 것이 아니면 눌러서 취소하세요.`,
-    click: `${base}/store#pending`,
-    priority: 5,
-    tags: ['warning'],
-  }, fetchFn);
-  return ok ? 'sent' : 'failed';
+  const title = `${brand?.name ? `${brand.name} ` : ''}보안 알림`;
+  const message = `${store.menu.seller?.name || `가게 ${store.storeId}`}: ${what} 변경이 ${kstMinute(sec.pendingAt)}에 적용됩니다. 직접 바꾼 것이 아니면 눌러서 취소하세요.`;
+  const click = `${base}/store#pending`;
+  const [a, b] = await Promise.all([
+    ntfyPublish(store.menu.notify, { title, message, click, priority: 5, tags: ['warning'] }, fetchFn),
+    sendPushAll(targets, { kind: 'security' }, { sub: origin || base, fetchFn }),
+  ]);
+  return a || b ? 'sent' : 'failed';
 }
 
 /** 새 주문 알림(주문 페이지가 보낸다). 주문 번호만 보낸다. 내용은 체인에 봉인돼 있다. brand는 미러의 brand.json. */
 export function notifyNewOrder(notify, orderId, storeOrigin, fetchFn = fetch, brand) {
   return ntfyPublish(notify, { title: brand?.name || '새 주문', message: `새 주문 #${orderId}`, click: `${storeOrigin}/store`, priority: 4, tags: ['bell'] }, fetchFn);
+}
+
+/** 새 주문 웹 푸시(미러 함수가 /notify에서 보낸다). 주문 번호만 보낸다. */
+export function pushNewOrder(targets, orderId, storeOrigin, brand, fetchFn = fetch) {
+  return sendPushAll(targets, { kind: 'order', orderId: Number(orderId) }, { sub: storeOrigin, fetchFn });
 }

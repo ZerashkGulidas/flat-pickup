@@ -2,13 +2,13 @@
   "network": "base-sepolia",
   "chainId": 84532,
   "entryPoint": "0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108",
-  "registry": "0xc5c5b4d2b234901d0b3adbc5e32f1b81634d25c9",
-  "escrow": "0x3dbfe3fc3becaf480d6f8bea4300d0abd8640235",
-  "factory": "0xa17413a5e0446c96a3091b9e304cca0bd61d920a",
-  "gasFund": "0xa020b58aac20040c359055117d92a7c4c7a90a25",
-  "newOrderDeadline": 1827506963,
+  "registry": "0x6cfaaa2b0fa5613f28a4745f924899ef293df611",
+  "escrow": "0xb2ea242326944446b2116ac7ce0b3310a2b39001",
+  "factory": "0xda0eb7debf1008a609a55aeab5c60211267d16b4",
+  "gasFund": "0x5a1b609c53d4de1adb6a60f5ae8d3190a6bc1867",
+  "newOrderDeadline": 1827560046,
   "stakeEth": "0.0004",
   "fundEth": "0.0005",
-  "deployer": "0xe98aDedca1691e4E5cfe218709E3801407158421",
-  "deployedAt": "2026-11-29T16:49:27.930Z"
+  "deployer": "0xBa6641A78E479385621b23432f282a43870e8011",
+  "deployedAt": "2026-11-30T07:34:08.695Z"
 }

@@ -31,7 +31,7 @@ export const MVP_BOUNDS = {
 };
 // 로컬 가스 기금 한도(예시값). Base 배포 값은 가스 가격을 보고 다시 정한다.
 export const LOCAL_LIMITS = {
-  perAccountDaily: 20, dailyBudget: parseEther('1'), maxCostPerOp: parseEther('0.05'), maxFeePerGas: 50_000_000_000n, maxCalls: 4,
+  perAccountDaily: 20, dailyBudget: parseEther('1'), maxCostPerOp: parseEther('0.05'), maxFeePerGas: 50_000_000_000n, maxCalls: 6,
 };
 
 function forgeArtifact(file, name) {

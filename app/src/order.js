@@ -242,6 +242,8 @@ async function walletPanel(config, reader) {
  *  한글 제목을 헤더에 넣으면 fetch가 거부해 알림이 조용히 안 가던 문제를 고쳤다(본문 JSON으로 게시, core/alert.mjs). */
 function notifyStore(notify, orderId) {
   notifyNewOrder(notify, orderId, location.origin, fetch, BRAND).catch(() => {});
+  // 웹 푸시(작업기록 3.62): 가게 미러 함수가 체인에서 주문을 확인하고 가게가 적은 받을 곳으로 보낸다. 이 페이지는 주문 번호만 알린다.
+  fetch('/notify', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ orderId: Number(orderId) }), keepalive: true }).catch(() => {});
 }
 
 // ---------- S4 주문 상태 ----------
