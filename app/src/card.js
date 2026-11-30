@@ -11,7 +11,7 @@ import { optInputs, wireOptInputs } from './opts.js';
 const root = document.getElementById('root');
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const when = (iso) => { const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(iso || ''); return m ? `${m[1]} ${m[2]}` : String(iso || ''); };
-const SRC = { gemini: '제미나이가 읽은 손님 화면', receipt: '영수증', capture: '화면 캡처', posted: '가게 게시값', agent: '에이전트가 받은 값' };
+const SRC = { gemini: '제미나이가 읽은 손님 화면', receipt: '영수증', capture: '화면 캡처', agent: '에이전트가 받은 값' };
 
 const app = new App({ name: 'store-card', version: '0.1.0' }, {}, { autoResize: true });
 let data = null;
@@ -50,7 +50,6 @@ function menuCard(d) {
   const s = d.store;
   const cart = [];
   const groupsOf = (it) => (s.menu.optGroups || []).filter((g) => (it.opt || []).includes(g.id));
-  const posted = s.menu.posted?.baemin || {};
   root.innerHTML = `
     <div class="head"><b>${esc(s.menu.seller?.name)}</b> <span class="muted">포장 직주문</span>
       ${s.active ? '' : '<div class="bad">가게가 지금 주문을 받지 않습니다.</div>'}</div>
@@ -59,7 +58,6 @@ function menuCard(d) {
         ${photo(d.origin, it)}
         <div class="body"><div><b>${esc(it.name)}</b> <span class="num">${won(s.prices[it.id])}</span>${s.soldOut[it.id] ? ' <span class="pill bad">품절</span>' : ''}</div>
           ${it.desc ? `<div class="muted small">${esc(it.desc)}</div>` : ''}
-          ${posted[it.id] ? `<div class="muted small">배민(가게가 적은 값, ${esc(posted[it.id].at)}): ${won(posted[it.id].price - (posted[it.id].pickupDiscount || 0))}</div>` : ''}
           ${groupsOf(it).map((g) => `<div class="opts">${optInputs(it.id, g, (o) => (s.optPrices[o.id] ? `+${won(s.optPrices[o.id])}` : ''))}</div>`).join('')}
           <button class="add" ${s.soldOut[it.id] || !s.active ? 'disabled' : ''}>담기</button></div>
       </div>`).join('')}

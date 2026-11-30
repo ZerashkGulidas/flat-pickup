@@ -1,7 +1,7 @@
 // 가게 웹앱(명세 5.2). G1 등록, G2 주문(접수 1회), G3 준비 완료, G4 코드 확인(QR 스캔), G5 예외, G6 관리.
 // 주문 내용은 가게 패스키의 PRF에서 만든 키로만 풀린다. 총액은 손님 페이지와 같은 코드(core/order.mjs)로 다시 계산한다.
 import { bytesToHex, encodeFunctionData, toHex } from 'viem';
-import { priceLines, decodeContent, orderHash, STATUS, PAYMENT, RECOMMENDED, servesStore, mirrorStores, mirrorKey, canonicalMirror, splitLinks, LINK_NAMES, checkDraft, POSTED_CHANNELS } from '../../core/order.mjs';
+import { priceLines, decodeContent, orderHash, STATUS, PAYMENT, RECOMMENDED, servesStore, mirrorStores, mirrorKey, canonicalMirror, splitLinks, LINK_NAMES, checkDraft, cleanMenu } from '../../core/order.mjs';
 import { subscribeThisDevice, existingDeviceTarget } from '../../core/webpush.mjs';
 import { createOrderKey, orderSignerFor, loadOrderKey, webCryptoOrderSigner } from './orderkey.js';
 import { scanQr } from './qr.js';
@@ -91,8 +91,7 @@ function draftPreview(text) {
   const rows = items.map((i) => {
     const opts = (i.opt || []).map((gid) => groups.get(gid)).filter(Boolean)
       .map((g) => `${esc(g.name)}: ${g.opts.map((o) => `${esc(o.name)}${optPrice(o.id) ? ` +${won(optPrice(o.id))}` : ''}`).join(', ')}`).join('<br>');
-    const posted = Array.isArray(d.posted) ? '' : Object.entries(d.posted || {}).map(([ch, m]) => (m?.[i.id]?.price ? `${esc(POSTED_CHANNELS[ch] || ch)} ${won(m[i.id].price)}${m[i.id].pickupDiscount ? `(포장 할인 -${won(m[i.id].pickupDiscount)})` : ''}` : '')).filter(Boolean).join(', ');
-    return `<tr><td>${esc(i.name)}${i.desc ? `<div class="muted small">${esc(i.desc)}</div>` : ''}</td><td class="num">${price(i.id) > 0 ? won(price(i.id)) : '<b class="bad">없음</b>'}</td><td class="small">${opts}${posted ? `<div class="muted">게시 가격: ${posted}</div>` : ''}</td></tr>`;
+    return `<tr><td>${esc(i.name)}${i.desc ? `<div class="muted small">${esc(i.desc)}</div>` : ''}</td><td class="num">${price(i.id) > 0 ? won(price(i.id)) : '<b class="bad">없음</b>'}</td><td class="small">${opts}</td></tr>`;
   }).join('');
   const s = d.seller || {};
   const warn = [];
@@ -179,7 +178,9 @@ function registerPage(config, reader, acct, keys) {
     try { draft = JSON.parse($('#menu').value); } catch { $('#err').textContent = '초안 형식이 맞지 않습니다. AI가 준 한 줄을 그대로 붙여 넣으세요'; return; }
     const check = checkDraft(draft);
     if (check.errors.length) { $('#err').textContent = `초안을 고쳐야 합니다(아래 표의 빨간 줄을 AI에게 보여 주세요): ${check.errors[0]}`; return; }
-    const { prices, ...menu } = draft;
+    // 알려진 칸만 올린다(다른 채널 가격 posted와 모르는 칸은 뺀다, 작업기록 3.66)
+    const { prices, ...menu } = cleanMenu(draft);
+    if (!prices) { $('#err').textContent = '가격(prices)이 없습니다'; return; }
     const items = menu.items.map((i) => ({ id: i.id, price: BigInt(prices.items?.[i.id] ?? 0) }));
     const opts = (menu.optGroups || []).flatMap((g) => g.opts.map((o) => ({ id: o.id, price: BigInt(prices.opts?.[o.id] ?? 0) })));
     const payments = ($('#pInStore').checked ? 4 : 0) | ($('#pPg').checked ? 2 : 0);
@@ -425,7 +426,7 @@ async function managePage(ctx) {
     <p><button id="save">가격 저장(메뉴 버전이 오릅니다)</button></p>
     <p class="muted">가게 주문 페이지: <a href="/s/${storeId}/">/s/${storeId}/</a> · 조건 변경 중 손님에게 불리한 것은 7일 뒤 적용됩니다.</p>
     <h2>메뉴 본문</h2>
-    <p class="muted">메뉴 이름·설명·옵션·판매자 정보·다른 채널 게시 가격·검색 등록 값입니다(보안 칸은 아래에 따로). 저장하면 메뉴 버전이 오릅니다. 새 메뉴를 더했으면 저장 뒤 가격도 넣으세요.</p>
+    <p class="muted">메뉴 이름·설명·옵션·판매자 정보·검색 등록 값입니다(보안 칸은 아래에 따로). 저장하면 메뉴 버전이 오릅니다. 새 메뉴를 더했으면 저장 뒤 가격도 넣으세요.</p>
     <p class="row">구글 Search Console 확인 값 <input id="seo-google" value="${esc(store.menu.seo?.google || '')}" size="28" placeholder="HTML 태그의 content 값"> <button class="ghost" id="save-seo">넣기</button></p>
     <details><summary>메뉴 본문 직접 고치기(JSON)</summary>
       <textarea id="menu-body" rows="14">${esc(JSON.stringify(menuBodyOf(store), null, 2))}</textarea>
@@ -464,7 +465,8 @@ async function managePage(ctx) {
   };
   const saveMenu = (btn, body) => {
     if (!body?.items?.length || !body.seller?.name) { $('#err').textContent = '메뉴(items)와 상호(seller.name)가 필요합니다'; return; }
-    const { menu } = splitLinks(body); // 보안 칸 이름의 칸이 섞여 있으면 메뉴 본문에서 뺀다(보안 칸은 setLinks로만)
+    // 보안 칸 이름의 칸이 섞여 있으면 메뉴 본문에서 뺀다(보안 칸은 setLinks로만). 다른 채널 가격(posted)과 모르는 칸도 뺀다(작업기록 3.66).
+    const { menu } = splitLinks(cleanMenu(body));
     run(btn, [call(reader.reg, 'updateMenu', [BigInt(storeId), bytesToHex(new TextEncoder().encode(JSON.stringify(menu)))])]);
   };
   $('#save-seo').onclick = () => {

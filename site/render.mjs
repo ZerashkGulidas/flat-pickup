@@ -123,15 +123,6 @@ export function renderBody(brand, config, store) {
   const optRows = m.optGroups.flatMap((g) => g.opts.map((o, i) =>
     `<tr><td>${i === 0 ? esc(g.name) : ''}</td><td>${esc(o.name)}</td><td class="num">+${won(store.optPrices[o.id])}</td><td>${i === 0 ? `${g.min}~${g.max}개 선택` : ''}</td></tr>`)).join('');
 
-  const posted = (m.posted && m.posted.baemin) || {};
-  const postedRows = m.items.filter((it) => posted[it.id]).map((it) => {
-    const p = posted[it.id];
-    const app = p.price - (p.pickupDiscount || 0);
-    const diff = app - store.prices[it.id];
-    const diffText = diff > 0 ? `직주문이 ${won(diff)} 쌈` : diff < 0 ? `배민이 ${won(-diff)} 쌈` : '같음';
-    return `<tr><td>${esc(it.name)}</td><td>${esc(p.name)} ${won(p.price)}, 포장 할인 -${won(p.pickupDiscount || 0)} (${esc(p.at)})</td><td class="num">${won(store.prices[it.id])}</td><td>${diffText}</td></tr>`;
-  }).join('');
-
   const profiles = Object.entries(m.profiles || {}).filter(([, u]) => u);
   const profileList = profiles.length
     ? `<ul>${profiles.map(([k, u]) => `<li>${esc(k)}: <a href="${esc(u)}" rel="me">${esc(u)}</a></li>`).join('')}</ul>`
@@ -177,9 +168,8 @@ ${notice}${pendingNotice}
 <h2>옵션 가격</h2>
 <table><thead><tr><th>옵션 묶음</th><th>옵션</th><th>추가 금액</th><th>고르는 수</th></tr></thead><tbody>${optRows}</tbody></table>
 
-<h2>다른 채널 가격 (가게가 적은 값)</h2>
-${postedRows ? `<table><thead><tr><th>메뉴</th><th>배민(메뉴 이름, 가격, 포장 할인, 적은 날)</th><th>직주문 가격</th><th>차이</th></tr></thead><tbody>${postedRows}</tbody></table>
-<p class="small">가게가 직접 적은 값${store.test ? '(가상)' : ''}이라 실제 앱 화면과 다를 수 있다. 손님의 실제 결제 직전 금액(영수증, 화면 캡처, 제미나이 확인)이 있으면 그 값으로 다시 비교한다. 결제 수단 할인은 반영하지 않았다.</p>` : '<p>가게가 적은 다른 채널 가격이 없다.</p>'}
+<h2>다른 채널 가격</h2>
+<p>배민 같은 다른 채널 가격은 이 페이지에 두지 않는다. 손님이 그 앱에서 본 결제 직전 금액(영수증, 화면 캡처)으로 같은 메뉴·옵션·수량끼리 비교한다.</p>
 
 <h2>주문 방법</h2>
 ${store.test

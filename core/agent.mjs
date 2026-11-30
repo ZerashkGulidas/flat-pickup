@@ -33,8 +33,7 @@ export function agentText(store, origin, brand) {
   for (const it of m.items) {
     const groups = (m.optGroups || []).filter((g) => (it.opt || []).includes(g.id));
     const opts = groups.map((g) => `${g.name}: ${g.opts.map((o) => `${o.name}(옵션번호 ${o.id}, +${store.optPrices[o.id] || 0})`).join(', ')}`).join(' / ');
-    const posted = m.posted?.baemin?.[it.id]?.name;
-    lines.push(`- 메뉴번호 ${it.id} ${it.name}: ${store.prices[it.id]}${store.soldOut[it.id] ? ' (품절)' : ''}${opts ? ` | 옵션 ${opts}` : ''}${posted ? ` | 배민 메뉴 이름 "${posted}"` : ''}`);
+    lines.push(`- 메뉴번호 ${it.id} ${it.name}: ${store.prices[it.id]}${store.soldOut[it.id] ? ' (품절)' : ''}${opts ? ` | 옵션 ${opts}` : ''}`);
   }
   lines.push('', '## 조건', ...conditionsText(store.params, brand).map((t) => `- ${t}`));
   const ph = store.pageHash;
@@ -117,7 +116,7 @@ function obsToFragment(obs) {
 function cardStore(s) {
   const m = s.menu;
   return { active: s.active, prices: s.prices, optPrices: s.optPrices, soldOut: s.soldOut,
-    menu: { seller: { name: m.seller?.name }, items: m.items, optGroups: m.optGroups || [], posted: m.posted || {} } };
+    menu: { seller: { name: m.seller?.name }, items: m.items, optGroups: m.optGroups || [] } };
 }
 
 /**
@@ -140,7 +139,7 @@ export function makeMcpHandler({ config, reader, origin, cardHtml, brand }) {
     if (name === 'get_menu') {
       const s = await reader.readStore(storeIdOf(a));
       return text({ store: s.menu.seller?.name, storeId: s.storeId, active: s.active,
-        items: s.menu.items.map((i) => ({ itemId: i.id, name: i.name, price: s.prices[i.id], soldOut: s.soldOut[i.id], options: (s.menu.optGroups || []).filter((g) => (i.opt || []).includes(g.id)).map((g) => ({ group: g.name, min: g.min, max: g.max, opts: g.opts.map((o) => ({ optId: o.id, name: o.name, price: s.optPrices[o.id] || 0 })) })), postedAppName: s.menu.posted?.baemin?.[i.id]?.name })),
+        items: s.menu.items.map((i) => ({ itemId: i.id, name: i.name, price: s.prices[i.id], soldOut: s.soldOut[i.id], options: (s.menu.optGroups || []).filter((g) => (i.opt || []).includes(g.id)).map((g) => ({ group: g.name, min: g.min, max: g.max, opts: g.opts.map((o) => ({ optId: o.id, name: o.name, price: s.optPrices[o.id] || 0 })) })) })),
         conditions: conditionsText(s.params, brand), notes: conditionNotes(s.params) },
       { kind: 'menu', storeId: s.storeId, origin, brand: brand?.name || '', store: cardStore(s) });
     }

@@ -124,14 +124,13 @@ function parseFragment() {
 
 function obsRow(obs) {
   if (!obs) return `<tr><td>다른 채널</td><td class="num">모름</td><td class="muted">다른 채널 가격을 모릅니다</td></tr>`;
-  const src = { gemini: '제미나이가 읽은 손님 화면', receipt: '영수증', capture: '화면 캡처', posted: '가게 게시값' }[obs.src] || obs.src;
+  const src = { gemini: '제미나이가 읽은 손님 화면', receipt: '영수증', capture: '화면 캡처' }[obs.src] || obs.src;
   return `<tr><td>${esc(obs.ch === 'baemin' ? '배달의민족' : obs.ch)}</td><td class="num">${won(obs.total)}</td>
     <td class="muted">${esc(src)}<br>${esc(obs.at)}${obs.payMethodDiscount === 'excluded' ? '<br>결제 수단 할인 반영 전' : ''}</td></tr>`;
 }
 
 function geminiPrompt(store, detail, url) {
-  const posted = store.menu.posted?.baemin || {};
-  const items = detail.map((d) => `- ${posted[d.itemId]?.name || d.name}${d.optNames.length ? ` (옵션: ${d.optNames.join(', ')})` : ''} ${d.qty}개`).join('\n');
+  const items = detail.map((d) => `- ${d.name}${d.optNames.length ? ` (옵션: ${d.optNames.join(', ')})` : ''} ${d.qty}개`).join('\n');
   return `배달의민족 앱에서 "${store.menu.seller?.name}" 가게의 포장 주문으로 아래 메뉴를 장바구니에 담고, 결제 직전 화면의 금액 내역(메뉴 금액, 할인, 총 결제 금액)을 알려 줘. 결제는 하지 마.\n${items}\n그다음 이 주소 끝의 #뒤 내용을 결과로 바꾼 링크를 만들어 줘: ${url}`;
 }
 

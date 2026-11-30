@@ -48,7 +48,7 @@ try {
   console.log(`· 대화 안 카드: 자원 ${card.mimeType} ${(card.text.length / 1024).toFixed(0)}KB, get_menu·prepare_order 결과에 카드 데이터`);
   const txt = await (await fetch(`${d.url}/s/1/agent.txt`)).text();
   assert.match(txt, /메뉴번호 1 후라이드: 19500/);
-  assert.match(txt, /배민 메뉴 이름 "후라이드치킨"/);
+  assert.doesNotMatch(txt, /배민 메뉴 이름/, '글 판에 다른 채널 가격·이름을 두지 않는다(작업기록 3.66)');
   console.log('· agent.txt:', txt.split('\n')[0]);
   await client.close();
   console.log('\n에이전트 접점 통과');

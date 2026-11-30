@@ -63,7 +63,6 @@ export async function startDev({ port = 8790, quiet = false } = {}) {
       { id: 2, name: '콜라 1.25L', desc: '', img: `sha256-${photoHash.cola}`, opt: [] },
     ],
     optGroups: [{ id: 1, name: '순살 변경', min: 0, max: 1, opts: [{ id: 101, name: '순살' }] }],
-    posted: { baemin: { 1: { name: '후라이드치킨', price: 21000, pickupDiscount: 1000, at: '2026-11-27' } } },
   };
   const params = {
     acceptWindow: 600, prepTime: 1200, readyGrace: 1800, pickupWindow: 3600, disputeWindow: 1800,
