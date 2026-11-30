@@ -171,10 +171,14 @@ try {
     const origin = 'https://claimed-test.pages.dev';
     const goG = async (p, init, w) => (w || await loadG()).fetch(new Request(`${origin}${p}`, init), { ASSETS: AG });
     assert.equal((await goG('/s/1/')).status, 404, '아직 아무도 적지 않은 주소');
+    assert.match(await (await goG('/')).text(), /아직 이 미러에 연결된 가게가 없다/, '등록 전 첫 화면');
     await asStore('claimMirror', [1n, mirrorKey(origin)]);
     assert.equal(await reader.storeByMirror(origin), 1);
     const wg = await loadG();
     assert.equal((await goG('/s/1/', undefined, wg)).status, 200, '처음 적은 가게(1)를 다룬다');
+    // 첫 화면(/)은 서버가 상태를 글로 낸다(스크립트를 실행하지 않는 AI·도구가 확인할 수 있게, 작업기록 3.64)
+    const home = await (await goG('/', undefined, wg)).text();
+    assert.ok(home.includes('배포 정상') && home.includes(`${origin}/s/1/`) && home.includes('noindex') && home.includes('/store'), '첫 화면 상태 글');
     assert.equal((await goG('/s/2/', undefined, wg)).status, 404, '다른 가게는 다루지 않는다');
     // pages.dev 별칭(배포별 주소)은 프로젝트 주소로 합쳐 같은 가게를 다룬다. 자기 도메인은 자동으로 찾지 않는다(독립 검토, 작업기록 3.62).
     const viaAlias = await wg.fetch(new Request('https://3f2a9c1d.claimed-test.pages.dev/s/1/'), { ASSETS: AG });

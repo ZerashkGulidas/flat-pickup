@@ -1,8 +1,8 @@
 // 가게 웹앱(명세 5.2). G1 등록, G2 주문(접수 1회), G3 준비 완료, G4 코드 확인(QR 스캔), G5 예외, G6 관리.
 // 주문 내용은 가게 패스키의 PRF에서 만든 키로만 풀린다. 총액은 손님 페이지와 같은 코드(core/order.mjs)로 다시 계산한다.
 import { bytesToHex, encodeFunctionData, toHex } from 'viem';
-import { priceLines, decodeContent, orderHash, STATUS, PAYMENT, RECOMMENDED, servesStore, mirrorStores, mirrorKey, canonicalMirror, splitLinks, LINK_NAMES } from '../../core/order.mjs';
-import { subscribeThisDevice } from '../../core/webpush.mjs';
+import { priceLines, decodeContent, orderHash, STATUS, PAYMENT, RECOMMENDED, servesStore, mirrorStores, mirrorKey, canonicalMirror, splitLinks, LINK_NAMES, checkDraft, POSTED_CHANNELS } from '../../core/order.mjs';
+import { subscribeThisDevice, existingDeviceTarget } from '../../core/webpush.mjs';
 import { createOrderKey, orderSignerFor, loadOrderKey, webCryptoOrderSigner } from './orderkey.js';
 import { scanQr } from './qr.js';
 import { unseal, keyPairFromSeed } from '../../core/seal.mjs';
@@ -36,7 +36,8 @@ async function main() {
   const { config, rawConfig, reader, brand } = await loadConfig();
   BRAND = brand || {};
   const w = wallets.load();
-  if (!w) return welcome(config, reader);
+  // 처음 온 사장은 바로 등록 화면을 본다. 패스키는 "등록하기"를 누를 때 만든다(리허설 #1, 작업기록 3.64).
+  if (!w) return registerPage(config, reader, null, null);
   const acct = await connect(config, reader, w);
   // 이 기기의 주문 처리 키가 체인에 등록된 키와 같으면 접수·준비 완료·코드 확인은 인증 없이 그 키로 보낸다(작업기록 3.62).
   try { const signer = await orderSignerFor(acct.address, reader); if (signer) await acct.setOrderSigner(signer); } catch {}
@@ -55,21 +56,6 @@ async function main() {
 
 const call = (c, functionName, args) => ({ to: c.address, data: encodeFunctionData({ abi: c.abi, functionName, args }) });
 
-// ---------- 처음: 패스키 ----------
-function welcome(config, reader) {
-  app.innerHTML = `<div class="card"><h1>가게 시작</h1>
-    <p>이 휴대폰의 지문·얼굴 인증(패스키)으로 가게 계정을 만듭니다. 비밀번호도, 회원가입 서버도 없습니다.</p>
-    <p><button id="new">패스키로 가게 계정 만들기</button> <button class="ghost" id="rec">다른 기기에서 쓰던 가게 계정 불러오기</button></p>
-    <div class="note">홈 화면에 추가해 두세요. 아이폰은 홈 화면에 추가해야 알림을 받을 수 있습니다.</div><div id="err" class="bad"></div></div>`;
-  $('#new').onclick = async () => {
-    const done = busy($('#new'), '패스키 만드는 중…');
-    try { await wallets.create(`${BRAND.name || location.hostname} 가게`); main(); } catch (e) { done(); $('#err').textContent = e.message; }
-  };
-  $('#rec').onclick = async () => {
-    try { await wallets.recover(readFactoryAddressWith(reader, config), async (a) => Boolean(await reader.pub.getCode({ address: a }))); main(); }
-    catch (e) { $('#err').textContent = e.message; }
-  };
-}
 
 // ---------- G1 등록 ----------
 // 아이폰은 홈 화면에 추가한 앱(iOS 16.4 이상)에서만 웹 푸시를 받는다. 사장에게 폰 종류를 묻지 않게 가게 웹앱이 알아보고 안내한다(작업기록 3.63).
@@ -96,6 +82,7 @@ function draftPreview(text) {
   if (!text.trim()) return '';
   let d;
   try { d = JSON.parse(text); } catch { return '<div class="note bad">초안 형식이 맞지 않습니다. AI가 준 한 줄을 그대로 붙여 넣었는지 확인하세요.</div>'; }
+  const check = checkDraft(d);
   const items = d.items || [];
   const groups = new Map((d.optGroups || []).map((g) => [g.id, g]));
   const price = (id) => d.prices?.items?.[id];
@@ -104,42 +91,51 @@ function draftPreview(text) {
   const rows = items.map((i) => {
     const opts = (i.opt || []).map((gid) => groups.get(gid)).filter(Boolean)
       .map((g) => `${esc(g.name)}: ${g.opts.map((o) => `${esc(o.name)}${optPrice(o.id) ? ` +${won(optPrice(o.id))}` : ''}`).join(', ')}`).join('<br>');
-    const posted = Object.entries(d.posted || {}).map(([ch, m]) => (m[i.id] ? `${esc(ch)} ${won(m[i.id].price)}` : '')).filter(Boolean).join(', ');
-    return `<tr><td>${esc(i.name)}</td><td class="num">${price(i.id) > 0 ? won(price(i.id)) : '<b class="bad">없음</b>'}</td><td class="small">${opts}${posted ? `<div class="muted">게시 가격: ${posted}</div>` : ''}</td></tr>`;
+    const posted = Array.isArray(d.posted) ? '' : Object.entries(d.posted || {}).map(([ch, m]) => (m?.[i.id]?.price ? `${esc(POSTED_CHANNELS[ch] || ch)} ${won(m[i.id].price)}${m[i.id].pickupDiscount ? `(포장 할인 -${won(m[i.id].pickupDiscount)})` : ''}` : '')).filter(Boolean).join(', ');
+    return `<tr><td>${esc(i.name)}${i.desc ? `<div class="muted small">${esc(i.desc)}</div>` : ''}</td><td class="num">${price(i.id) > 0 ? won(price(i.id)) : '<b class="bad">없음</b>'}</td><td class="small">${opts}${posted ? `<div class="muted">게시 가격: ${posted}</div>` : ''}</td></tr>`;
   }).join('');
   const s = d.seller || {};
   const warn = [];
   if (d.payLink) warn.push(`결제 링크 <code>${esc(d.payLink)}</code>가 들어 있습니다. 가게가 계약한 PG의 링크가 맞는지 확인하세요. 아니면 지우세요.`);
   if (d.mirrors || d.mirror) warn.push('주문 페이지 주소가 들어 있습니다. 이 미러 주소가 아니면 지우세요.');
   if (d.notify) warn.push('알림 칸(ntfy)이 들어 있습니다. 직접 정한 것이 아니면 지우세요.');
-  if (missing.length) warn.push(`가격이 없는 메뉴: ${esc(missing.join(', '))}`);
-  return `<div class="card small"><b>${esc(s.name || '(상호 없음)')}</b> ${s.addr ? `· ${esc(s.addr)}` : ''}${s.bizNo ? ` · 사업자 ${esc(s.bizNo)}` : ''}${d.cuisine ? ` · ${esc(d.cuisine)}` : ''}
+  const errs = check.errors.map((e) => `<div class="note bad">고쳐야 함: ${esc(e)}</div>`).join('');
+  const warns = check.warnings.map((w) => `<div class="note">${esc(w)}</div>`).join('');
+  if (missing.length && !check.errors.length) warn.push(`가격이 없는 메뉴: ${esc(missing.join(', '))}`);
+  return errs + warns + `<div class="card small"><b>${esc(s.name || '(상호 없음)')}</b> ${s.addr ? `· ${esc(s.addr)}` : ''}${s.bizNo ? ` · 사업자 ${esc(s.bizNo)}` : ''}${d.cuisine ? ` · ${esc(d.cuisine)}` : ''}
     <table>${rows || '<tr><td class="muted">메뉴 없음</td></tr>'}</table>
     ${warn.map((w) => `<div class="note bad">${w}</div>`).join('')}</div>`;
 }
 
+const DRAFT_KEY = 'zo.store.draft.v1';
+const loadDraft = () => { try { return localStorage.getItem(DRAFT_KEY) || ''; } catch { return ''; } };
+const saveDraft = (v) => { try { if (v) localStorage.setItem(DRAFT_KEY, v); else localStorage.removeItem(DRAFT_KEY); } catch {} };
+
 function registerPage(config, reader, acct, keys) {
   app.innerHTML = `<div class="card"><h1>가게 등록</h1>
-    <p class="muted">등록 도우미(AI)가 만든 초안(JSON)을 붙여 넣고 아래 미리보기를 확인하세요. 이 값은 체인에 공개됩니다.</p>
+    <p class="muted">등록 도우미(AI)가 준 초안을 붙여 넣고 아래 표를 확인한 뒤 "등록하기"를 누르세요. 이 값은 체인에 공개됩니다.</p>
     <p><button class="ghost" id="paste">붙여 넣기</button></p>
-    <textarea id="menu" rows="5" placeholder='AI가 준 초안을 여기에 붙여 넣으세요({"v":1, "seller":…}로 시작하는 한 줄)'></textarea>
+    <textarea id="menu" rows="4" placeholder='AI가 준 초안을 여기에 붙여 넣으세요({"v":1, "seller":…}로 시작하는 한 줄)'></textarea>
     <div id="preview"></div>
     <details><summary>운영 값: 권장값 그대로(바꾸려면 누르세요)</summary>
+    <p class="muted small">권장값: 접수 제한 10분, 준비 시간 20분, 찾아갈 기한 60분, 조리 중 취소 위약률 30%, 첫 주문 노쇼 때 가게 몫 50%, 매장 결제.
+      위약률과 노쇼 몫은 선결제(PG) 주문에만 쓰입니다. 매장 결제는 체인에 돈이 없어 적용되지 않습니다.</p>
     <div class="row">접수 제한 <input id="acc" type="number" value="${RECOMMENDED.acceptWindow / 60}" min="1" max="30" size="3">분
       준비 시간 <input id="prep" type="number" value="20" min="0" max="180" size="3">분
       찾아갈 기한 <input id="pick" type="number" value="${RECOMMENDED.pickupWindow / 60}" min="30" max="360" size="3">분
-      조리 중 취소 위약률 <input id="fee" type="number" value="${RECOMMENDED.cookFeeBps / 100}" min="0" max="30" size="3">%
-      첫 주문 노쇼 때 가게 몫 <input id="nsfee" type="number" value="${RECOMMENDED.noShowFeeBps / 100}" min="0" max="50" size="3">%</div>
-    <div class="row">결제 <label><input type="checkbox" id="pInStore" checked> 매장 결제</label> <label><input type="checkbox" id="pPg"> PG 선결제(메뉴에 payLink 필요)</label>
-      지역 코드 <input id="region" type="number" value="0" size="6"></div>
-    <div class="row"><label><input type="checkbox" id="pFirst"> 처음 주문하는 손님은 선결제만(노쇼가 잦을 때. 나중에 관리 화면에서 바로 켜고 끌 수 있습니다)</label></div></details>
+      조리 중 취소 위약률(선결제) <input id="fee" type="number" value="${RECOMMENDED.cookFeeBps / 100}" min="0" max="30" size="3">%
+      첫 주문 노쇼 때 가게 몫(선결제) <input id="nsfee" type="number" value="${RECOMMENDED.noShowFeeBps / 100}" min="0" max="50" size="3">%</div>
+    <div class="row">결제 <label><input type="checkbox" id="pInStore" checked> 매장 결제</label> <label><input type="checkbox" id="pPg"> PG 선결제(초안에 가게 PG 결제 링크 payLink 필요)</label></div>
+    <div class="row"><label><input type="checkbox" id="pFirst"> 처음 주문하는 손님은 선결제만(노쇼가 잦을 때. 나중에 관리 화면에서 바로 켜고 끌 수 있습니다)</label></div>
+    <div class="row muted small">지역 코드 <input id="region" type="number" value="0" size="6"> (지역별 가게 목록용. 지금은 쓰지 않으니 0으로 두세요)</div></details>
     <h2>새 주문 알림</h2>
     <p class="muted">이 휴대폰으로 새 주문과 보안 알림을 받습니다(웹 푸시). 나중에 켜도 됩니다.</p>
     ${pushHint()}
     <p><button class="ghost" id="push">이 휴대폰에서 알림 켜기</button> <span id="push-state" class="muted"></span></p>
     <div id="claim" class="note" hidden></div>
-    <p><button id="reg">등록하기(패스키 서명)</button></p><div id="err" class="bad"></div>
-    <div class="muted">등록과 이후 모든 처리의 수수료(가스)는 가스 기금이 냅니다. ${esc(BRAND.name || '프로토콜')} 수수료는 0원입니다.</div></div>`;
+    <p><button id="reg">등록하기(지문·얼굴 인증)</button></p><div id="err" class="bad"></div>
+    <div class="muted">${acct ? '' : '처음이면 등록하기를 누를 때 이 휴대폰에 가게 계정(패스키)을 만들고 이어서 서명합니다. 비밀번호도 회원가입도 없습니다. '}등록과 이후 모든 처리의 수수료(가스)는 가스 기금이 냅니다. ${esc(BRAND.name || '프로토콜')} 수수료는 0원입니다.</div>
+    ${acct ? '' : '<p class="small"><a href="#" id="rec">다른 기기에서 쓰던 가게 계정 불러오기</a></p>'}</div>`;
   // 이 미러 주소를 다른 가게가 먼저 적었는지(선점) 본다. 설정에 가게번호를 적은 미러는 보지 않는다(작업기록 3.62).
   const pinned = mirrorStores(config).length > 0;
   const block = (html) => { const c = $('#claim'); c.hidden = false; c.innerHTML = html; $('#reg').disabled = true; };
@@ -154,8 +150,15 @@ function registerPage(config, reader, acct, keys) {
         Cloudflare에서 다른 이름으로 프로젝트를 새로 만들어 같은 묶음을 올리고, 그 주소의 <code>/store</code>에서 다시 시작하세요.`);
     }).catch(() => {});
   }
-  // 초안 미리보기(작업기록 3.63): 사장이 JSON을 읽지 않고 표로 확인한다. 결제 링크처럼 돈이 가는 칸은 따로 경고한다.
-  const showPreview = () => { $('#preview').innerHTML = draftPreview($('#menu').value); };
+  if ($('#rec')) $('#rec').onclick = async (ev) => {
+    ev.preventDefault();
+    try { await wallets.recover(readFactoryAddressWith(reader, config), async (a) => Boolean(await reader.pub.getCode({ address: a }))); main(); }
+    catch (e) { $('#err').textContent = e.message; }
+  };
+  // 초안 미리보기(작업기록 3.63·3.64): 사장이 JSON을 읽지 않고 표로 확인한다. 화면을 다시 불러와도 붙여 넣은 초안이 남는다.
+  const showPreview = () => { saveDraft($('#menu').value.trim()); $('#preview').innerHTML = draftPreview($('#menu').value); };
+  $('#menu').value = loadDraft();
+  showPreview();
   $('#menu').addEventListener('input', showPreview);
   $('#paste').onclick = async () => {
     try { $('#menu').value = (await navigator.clipboard.readText()).trim(); showPreview(); }
@@ -163,19 +166,21 @@ function registerPage(config, reader, acct, keys) {
   };
   if (!pushSupported()) $('#push').disabled = true;
   let pushTarget = null;
+  const pushOn = (t) => { pushTarget = t; $('#push-state').textContent = '켜짐(등록할 때 함께 올립니다)'; $('#push').disabled = true; };
+  // 화면을 다시 불러와도 이 기기에서 켠 알림이 살아 있으면 이어서 쓴다(리허설 #1: 다시 불러온 뒤 알림 0곳).
+  existingDeviceTarget().then((t) => { if (t) pushOn(stripReused(t)); }).catch(() => {});
   $('#push').onclick = async () => {
     $('#err').textContent = '';
-    try { pushTarget = stripReused(await subscribeThisDevice()); $('#push-state').textContent = '켜짐(등록할 때 함께 올립니다)'; $('#push').disabled = true; }
-    catch (e) { $('#err').textContent = e.message; }
+    try { pushOn(stripReused(await subscribeThisDevice())); } catch (e) { $('#err').textContent = e.message; }
   };
   $('#reg').onclick = async () => {
     $('#err').textContent = '';
     let draft;
-    try { draft = JSON.parse($('#menu').value); } catch { $('#err').textContent = '메뉴 JSON 형식이 맞지 않습니다'; return; }
+    try { draft = JSON.parse($('#menu').value); } catch { $('#err').textContent = '초안 형식이 맞지 않습니다. AI가 준 한 줄을 그대로 붙여 넣으세요'; return; }
+    const check = checkDraft(draft);
+    if (check.errors.length) { $('#err').textContent = `초안을 고쳐야 합니다(아래 표의 빨간 줄을 AI에게 보여 주세요): ${check.errors[0]}`; return; }
     const { prices, ...menu } = draft;
-    if (!prices || !menu.items?.length || !menu.seller?.name) { $('#err').textContent = '상호, 메뉴, 가격(prices)이 필요합니다'; return; }
     const items = menu.items.map((i) => ({ id: i.id, price: BigInt(prices.items?.[i.id] ?? 0) }));
-    if (items.some((i) => i.price <= 0n)) { $('#err').textContent = '모든 메뉴에 가격이 있어야 합니다'; return; }
     const opts = (menu.optGroups || []).flatMap((g) => g.opts.map((o) => ({ id: o.id, price: BigInt(prices.opts?.[o.id] ?? 0) })));
     const payments = ($('#pInStore').checked ? 4 : 0) | ($('#pPg').checked ? 2 : 0);
     const params = {
@@ -187,8 +192,14 @@ function registerPage(config, reader, acct, keys) {
     // 주소·결제 링크·전화·공식 프로필·새 위치는 보안 칸으로 따로 올린다(작업기록 3.40). 바꾸면 7일 뒤 적용된다.
     // 주문 페이지 주소는 이 미러를 기본으로 하고, 초안에 mirrors(비상 미러 포함)를 적었으면 그것을 쓴다.
     const split = splitLinks(menu, { mirrors: [location.origin] });
-    const done = busy($('#reg'), '서명·등록 중…');
+    const done = busy($('#reg'), acct ? '서명·등록 중…' : '가게 계정 만드는 중…');
     try {
+      // 처음이면 여기서 패스키를 만든다(인증 1~2번). 이어서 등록 서명(인증 1번).
+      if (!acct) {
+        const w = await wallets.create(`${BRAND.name || location.hostname} 가게`);
+        acct = await connect(config, reader, w);
+        keys = await keyPairFromSeed(w.root);
+      }
       const body = bytesToHex(new TextEncoder().encode(JSON.stringify(split.menu)));
       const linksBody = bytesToHex(new TextEncoder().encode(JSON.stringify(split.links)));
       const calls = [call(reader.reg, 'registerWithLinks', [body, items, opts, Number($('#region').value), keys.publicKey, params, linksBody])];
@@ -205,9 +216,12 @@ function registerPage(config, reader, acct, keys) {
       // ④ 주문 처리 키: 이 기기 안의 꺼낼 수 없는 키. 접수·준비 완료·코드 확인을 인증 없이 한다.
       const ok = await createOrderKey(acct.address);
       calls.push(setOrderKeyCall(acct, ok.x, ok.y));
+      done();
+      busy($('#reg'), '서명·등록 중…');
       await acct.send(calls);
       await acct.setOrderSigner(webCryptoOrderSigner(ok.privateKey));
       localStorage.setItem(STORE_KEY, String(next));
+      saveDraft('');
       resetConfig();
       if (!pinned || mirrorStores(config).includes(Number(next))) pingIndexNow(config, next);
       main();

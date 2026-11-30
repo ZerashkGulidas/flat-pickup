@@ -76,6 +76,62 @@ export function splitLinks(draft, { mirrors: defaultMirrors } = {}) {
   return { menu: { ...rest, seller }, links };
 }
 
+/**
+ * 가게 등록 초안 검사(작업기록 3.64). 가게 웹앱이 등록 전에 보여 주고, errors가 있으면 등록하지 않는다.
+ * 형식이 틀린 칸이 조용히 무시되면(리허설 #1의 posted) 손님 비교에 쓸 값이 빠지므로 막는다. 모르는 칸은 경고만 한다.
+ * posted(다른 채널 게시 가격) 형식: { "baemin": { "<메뉴 id>": { "name": "배민의 메뉴 이름", "price": 20000, "pickupDiscount": 1000, "at": "YYYY-MM-DD" } } }
+ */
+export const DRAFT_KEYS = ['v', 'seller', 'cuisine', 'items', 'optGroups', 'posted', 'prices', 'seo', 'notify', 'payLink', 'profiles', 'movedTo', 'mirrors', 'mirror'];
+export const POSTED_CHANNELS = { baemin: '배민' };
+export function checkDraft(d) {
+  const errors = [];
+  const warnings = [];
+  if (!d || typeof d !== 'object' || Array.isArray(d)) return { errors: ['초안이 JSON 객체가 아닙니다'], warnings };
+  const unknown = Object.keys(d).filter((k) => !DRAFT_KEYS.includes(k));
+  if (unknown.length) warnings.push(`모르는 칸은 무시됩니다: ${unknown.join(', ')}`);
+  if (!d.seller?.name) errors.push('상호(seller.name)가 없습니다');
+  const items = Array.isArray(d.items) ? d.items : [];
+  if (!items.length) errors.push('메뉴(items)가 없습니다');
+  const ids = new Set();
+  for (const it of items) {
+    if (!Number.isInteger(it.id) || it.id <= 0) errors.push(`메뉴 id는 1 이상의 정수여야 합니다: ${JSON.stringify(it.id)}`);
+    else if (ids.has(it.id)) errors.push(`메뉴 id가 겹칩니다: ${it.id}`);
+    ids.add(it.id);
+    if (!it.name) errors.push(`메뉴 ${it.id}의 이름이 없습니다`);
+    const p = d.prices?.items?.[it.id];
+    if (!(Number.isInteger(p) && p > 0)) errors.push(`메뉴 "${it.name || it.id}"의 가격(prices.items.${it.id})이 없거나 정수가 아닙니다`);
+  }
+  const groups = Array.isArray(d.optGroups) ? d.optGroups : [];
+  const gids = new Set(groups.map((g) => g.id));
+  const oids = new Set();
+  for (const g of groups) {
+    for (const o of g.opts || []) {
+      if (oids.has(o.id)) errors.push(`옵션 id가 겹칩니다: ${o.id}`);
+      oids.add(o.id);
+      const op = d.prices?.opts?.[o.id] ?? 0;
+      if (!(Number.isInteger(op) && op >= 0)) errors.push(`옵션 "${o.name}"의 가격(prices.opts.${o.id})이 정수가 아닙니다`);
+    }
+  }
+  for (const it of items) for (const gid of it.opt || []) if (!gids.has(gid)) errors.push(`메뉴 "${it.name}"가 없는 옵션 묶음 ${gid}를 가리킵니다`);
+  if (d.posted != null) {
+    const shape = '형식: {"baemin": {"메뉴 id": {"name": "배민 메뉴 이름", "price": 20000, "pickupDiscount": 1000, "at": "YYYY-MM-DD"}}}';
+    if (typeof d.posted !== 'object' || Array.isArray(d.posted)) errors.push(`다른 채널 가격(posted) 형식이 맞지 않습니다. ${shape}`);
+    else {
+      for (const [ch, m] of Object.entries(d.posted)) {
+        if (!POSTED_CHANNELS[ch]) { warnings.push(`posted의 "${ch}"는 아직 손님 비교에 쓰이지 않습니다(지금은 baemin만)`); continue; }
+        if (!m || typeof m !== 'object' || Array.isArray(m)) { errors.push(`posted.${ch} 형식이 맞지 않습니다. ${shape}`); continue; }
+        for (const [id, v] of Object.entries(m)) {
+          if (!ids.has(Number(id))) errors.push(`posted.${ch}의 "${id}"는 없는 메뉴 id입니다`);
+          else if (!v || !(Number.isInteger(v.price) && v.price > 0) || !(v.pickupDiscount == null || (Number.isInteger(v.pickupDiscount) && v.pickupDiscount >= 0)) || !/^\d{4}-\d{2}-\d{2}$/.test(v.at || '')) {
+            errors.push(`posted.${ch}.${id} 형식이 맞지 않습니다(price 정수, pickupDiscount 정수나 없음, at "YYYY-MM-DD"). ${shape}`);
+          }
+        }
+      }
+    }
+  }
+  return { errors, warnings };
+}
+
 /** 체인의 보안 칸을 메뉴에 합친다. 메뉴 본문에 같은 칸이 있어도 버린다(털린 키로 메뉴 본문을 고쳐도 소용없게). */
 export function applyLinks(menu, links) {
   const l = links || {};

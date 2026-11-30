@@ -4,7 +4,7 @@ import QRCode from 'qrcode';
 import { keccak256, toHex, encodeFunctionData } from 'viem';
 import {
   priceLines, encodeContent, orderHash, compare, checkSameOrder, conditionNotes, randomHex,
-  b64urlEncode, b64urlDecode, STATUS, PAYMENT, paymentChoices, servesStore,
+  b64urlEncode, b64urlDecode, STATUS, PAYMENT, paymentChoices, servesStore, mirrorStores,
 } from '../../core/order.mjs';
 import { seal } from '../../core/seal.mjs';
 import { escrowAbi } from '../../core/abi.mjs';
@@ -51,7 +51,8 @@ async function route() {
     if (p[0] === 's' && p[2] === 'c') return await confirmPage(config, reader, Number(p[1]));
     if (p[0] === 's' && p[2] === 'o' && p[3]) return await statusPage(config, reader, Number(p[1]), Number(p[3]));
     if (p[0] === 'me') return await myOrders(config, reader);
-    if (config.storeId) return location.replace(`/s/${config.storeId}/`);
+    const mine = mirrorStores(config);
+    if (mine.length === 1) return location.replace(`/s/${mine[0]}/`);
     app.innerHTML = `<div class="card"><h1>${esc(BRAND.name || '')} 주문 페이지</h1><p>가게의 QR이나 링크로 들어오세요.</p><a href="/me">내 주문</a></div>`;
   } catch (e) {
     showError(e);

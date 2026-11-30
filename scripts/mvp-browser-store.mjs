@@ -39,22 +39,34 @@ try {
   const { storeId: _pin, stores: _pins, ...generic } = d.config;
   await store.route('**/mirror.json', (r) => r.fulfill({ json: generic }));
   await store.goto(`${d.url}/store`);
-  await store.click('#new');
+  // 처음 온 사장은 바로 등록 화면을 본다(패스키는 "등록하기" 때 만든다, 작업기록 3.64)
   await store.waitForSelector('#reg', { timeout: 60000 });
-  const atCreate = await store.evaluate(() => ({ creates: window.__creates, gets: window.__gets }));
   const draft = {
     v: 1, seller: { name: '브라우저 분식', bizNo: '111-11-11111', mailOrderNo: '시험', addr: '인천', tel: '032' },
     notify: { ntfy: 'zo-test-browser' }, items: [{ id: 1, name: '떡볶이', desc: '', img: '', opt: [] }], optGroups: [], posted: {},
     prices: { items: { 1: 5000 }, opts: {} },
   };
-  await store.fill('#menu', JSON.stringify(draft));
+  // 형식이 틀린 다른 채널 가격(리허설 #1의 배열 형식)은 미리보기에 "고쳐야 함"으로 보이고 등록을 막는다(작업기록 3.64)
+  await store.fill('#menu', JSON.stringify({ ...draft, posted: [{ ch: '배민', date: '2026-11-30', items: { 1: 6000 }, pickupDiscount: 1000 }] }));
+  assert.match(await store.locator('#preview').textContent(), /고쳐야 함: 다른 채널 가격\(posted\)/);
+  await store.click('#reg');
+  assert.match(await store.locator('#err').textContent(), /초안을 고쳐야 합니다/);
+  assert.equal(await store.evaluate(() => window.__creates), 0, '틀린 초안으로는 패스키를 만들지 않는다');
+  await store.fill('#menu', JSON.stringify({ ...draft, items: [{ ...draft.items[0], desc: '국물 떡볶이' }], posted: { baemin: { 1: { name: '떡볶이', price: 6000, pickupDiscount: 500, at: '2026-11-30' } } } }));
   // 미리보기 표(작업기록 3.63): 사장이 JSON 대신 표로 확인한다
   const pv = await store.locator('#preview').textContent();
-  assert.ok(pv.includes('브라우저 분식') && pv.includes('떡볶이') && pv.includes('5,000원'), '초안 미리보기');
+  assert.ok(pv.includes('브라우저 분식') && pv.includes('떡볶이') && pv.includes('5,000원') && pv.includes('국물 떡볶이') && pv.includes('6,000원'), '초안 미리보기(설명·게시 가격 포함)');
+  // 화면을 다시 불러와도 붙여 넣은 초안이 남는다(리허설 #1)
+  await store.reload();
+  await store.waitForSelector('#reg', { timeout: 60000 });
+  assert.match(await store.locator('#preview').textContent(), /국물 떡볶이/, '다시 불러온 뒤에도 초안 유지');
   await store.screenshot({ path: `${shots}/4-store-register-preview.png`, fullPage: true });
   await store.click('#reg');
   await store.waitForSelector('text=가게 번호 2', { timeout: 120000 });
-  console.log(`· 가게: 패스키 만들기(만들기 ${atCreate.creates}번, PRF 받으려는 인증 ${atCreate.gets}번) → 등록(가게 2)`);
+  const atCreate = await store.evaluate(() => ({ creates: window.__creates, gets: window.__gets }));
+  assert.equal(atCreate.creates, 1);
+  console.log(`· 가게: 등록 화면에서 바로 "등록하기" → 패스키 만들기 ${atCreate.creates}번 + 인증 ${atCreate.gets}번(PRF를 만들 때 받으면 등록 서명 1번뿐) → 가게 2`);
+  assert.equal(await store.evaluate(() => localStorage.getItem('zo.store.draft.v1')), null, '등록 뒤 초안 지움');
   // 만들 때 받은 PRF 값(작업기록 3.62)이 나중에 인증으로 받는 값과 같아야 새 기기(패스키 동기화)에서 같은 주문 암호화 키·배달 코드가 나온다.
   const same = await store.evaluate(async () => {
     const w = JSON.parse(localStorage.getItem('zo.wallet.store.v1'));

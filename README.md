@@ -22,8 +22,8 @@ Flat Pickup is an open-source, zero-commission protocol that lets Korean restaur
 
 1. 메뉴를 알려 줍니다(메뉴판 사진). AI가 메뉴·가격 초안을 만듭니다.
 2. 무료 Cloudflare 계정에 가입합니다(실제 가게라면 가게 명의).
-3. [미러 묶음](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip)을 압축을 풀지 않고 Cloudflare Pages에 그대로 올립니다.
-4. 휴대폰으로 그 주소의 `/store`를 열어 패스키를 만들고, 알림을 켜고, 초안을 붙여 넣고, 지문·얼굴 인증 한 번으로 등록합니다.
+3. [미러 묶음](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip)을 압축을 풀지 않고 Cloudflare Pages에 그대로 올립니다(Create application 화면 맨 아래 "Continue to Pages" → 직접 올리기). 주소가 `.pages.dev`로 끝나야 합니다.
+4. 휴대폰으로 그 주소의 `/store`를 열어 초안을 붙여 넣고, 알림을 켜고, "등록하기"를 누릅니다(패스키 만들기와 서명이 이어서 뜹니다).
 
 등록 한 번에 가게 등록, 주문 페이지 버전 약속, 이 주소를 가게의 것으로 적기, 알림 받을 곳, 주문 처리 키(주문마다 인증 없이 접수·준비 완료·코드 확인)가 함께 됩니다. 가입비가 없고 가스비는 가스 기금이 냅니다. 가게번호를 넣어 다시 올리기, 알림 앱 설치, 검색엔진(빙·네이버) 알리기는 자동이라 할 일이 없습니다.
 
@@ -59,7 +59,7 @@ Flat Pickup is an open-source, zero-commission protocol that lets Korean restaur
 | ZeroAccountFactory | `0xda0eb7debf1008a609a55aeab5c60211267d16b4` |
 | GasFund | `0x5a1b609c53d4de1adb6a60f5ae8d3190a6bc1867` |
 | EntryPoint v0.8 | `0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108` |
-| 미러 묶음 | [release/flat-pickup-mirror.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip), 주문 페이지 빌드 해시 `0x0c64b8e5515903f8b518a07b40e35b05dc9f9543e29ba3e84f61763a4d0dfe5e` |
+| 미러 묶음 | [release/flat-pickup-mirror.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip), 주문 페이지 빌드 해시 `0x2cfbdbcac83d5f8bc39bc181ad1570bd5661019eaa43b841a1380d44ab346e27` |
 | 가게 감시 Worker 묶음 | [release/flat-pickup-watch.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-watch.zip) |
 | 손님 지침 지문 | [site/guide-fingerprints.json](https://github.com/ZerashkGulidas/flat-pickup/blob/main/site/guide-fingerprints.json), 각 가게 미러의 `/guide-fingerprints.json` |
 

@@ -117,6 +117,17 @@ export async function sendPushAll(targets, payload, opts) {
 
 // ---------- 가게 웹앱(브라우저)에서 구독 만들기 ----------
 
+/** 권한 창 없이, 이 기기에서 전에 켠 구독이 살아 있으면 그 받을 곳(없으면 null). 화면을 다시 불러온 뒤 이어 쓰려고. */
+export async function existingDeviceTarget({ scope = '/store' } = {}) {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) return null;
+  const reg = await navigator.serviceWorker.getRegistration(scope);
+  const sub = await reg?.pushManager.getSubscription();
+  if (!sub) return null;
+  let saved = null;
+  try { saved = parsePushTarget(JSON.parse(localStorage.getItem('zo.push.target.v1'))); } catch {}
+  return saved && saved.e === sub.endpoint ? { ...saved, reused: true } : null;
+}
+
 /**
  * 이 기기에서 웹 푸시 구독을 만들고 체인에 올릴 받을 곳 JSON을 돌려준다. 사용자가 누른 직후에 불러야 한다(아이폰은 홈 화면 앱에서만).
  * swUrl: 서비스 워커 주소, scope: 가게 웹앱 범위.

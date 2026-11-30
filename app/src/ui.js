@@ -56,7 +56,9 @@ export const photoTag = (item, cls = 'photo') => {
 
 export function sellerFooter(menu, config, brand = {}) {
   const s = menu.seller || {};
-  return `<footer class="muted">판매자: ${esc(s.name)} · 사업자등록번호 ${esc(s.bizNo)} · 통신판매업 ${esc(s.mailOrderNo)} · ${esc(s.addr)} · ${esc(s.tel)}<br>
+  // 빈 칸은 빼고 보인다(리허설 가상 가게처럼 번호가 없는 경우)
+  const parts = [`판매자: ${esc(s.name)}`, s.bizNo && `사업자등록번호 ${esc(s.bizNo)}`, s.mailOrderNo && `통신판매업 ${esc(s.mailOrderNo)}`, s.addr && esc(s.addr), s.tel && esc(s.tel)].filter(Boolean);
+  return `<footer class="muted">${parts.join(' · ')}<br>
   호스팅: ${esc(config.hostingOperator || '가게')} · 이 화면은 체인의 가게 정보를 그대로 보여줍니다. ${esc(brand.name || '이 주문 방식')}에는 중개자가 없고 수수료가 없습니다.${!config.hideDocsLink && /^https:\/\//.test(brand.docsUrl || '') ? ` <a href="${esc(brand.docsUrl)}">${esc(brand.name)}${josa(brand.name, '란')}? 가게도 0%로 등록하기</a>` : ''}</footer>`;
 }
 

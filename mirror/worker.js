@@ -140,9 +140,31 @@ async function notifyRoute(request, env, exec) {
   return new Response(null, { status: 202 });
 }
 
+// 미러 첫 화면(/) 상태 글(리허설 #1, 작업기록 3.64): 앱은 스크립트로 그려져서 스크립트를 실행하지 않는 AI·도구에는 "불러오는 중"만 보였다.
+// 서버가 상태를 글로 낸다: 배포 정상, 이 미러가 다루는 가게(체인), 가게 페이지·가게 웹앱 주소, 주문 페이지 빌드 해시. 색인하지 않는다.
+async function homeRoute(request, env) {
+  const c = await ctx(request, env);
+  const ids = (c.config.stores || (c.config.storeId ? [c.config.storeId] : [])).map(Number).filter((n) => n > 0);
+  let build = null;
+  try { build = (await asset(request, env, '/page-build.json')).hash; } catch {}
+  const name = c.brand?.name || '';
+  let names = {};
+  try { names = Object.fromEntries(await Promise.all(ids.map(async (id) => [id, (await c.reader.readStore(id)).menu.seller?.name || '']))); } catch {}
+  const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
+  const status = ids.length
+    ? `<p>상태: 배포 정상. 이 미러는 가게 ${ids.map((id) => `${id}${names[id] ? `(${esc(names[id])})` : ''}`).join(', ')}을 다룬다.</p><ul>${ids.map((id) => `<li>가게 페이지: <a href="${c.origin}/s/${id}/">${c.origin}/s/${id}/</a></li>`).join('')}</ul>`
+    : '<p>상태: 배포 정상. 아직 이 미러에 연결된 가게가 없다. 가게 사장은 휴대폰으로 /store를 열어 등록한다.</p>';
+  const html = `<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>${esc(name)} 가게 주문 페이지 미러</title><link rel="stylesheet" href="/style.css"><main class="card"><h1>${esc(name)} 가게 주문 페이지 미러</h1>
+${status}<p>가게 웹앱(사장): <a href="${c.origin}/store">${c.origin}/store</a></p>${build ? `<p class="muted">주문 페이지 빌드 해시: <code>${esc(build)}</code></p>` : ''}
+<p class="muted">손님은 가게의 QR이나 링크로 들어온다. <a href="/me">내 주문</a></p></main></html>`;
+  return new Response(html, { headers: { 'content-type': HTML, 'cache-control': 'no-store', [RENDER_HEADER]: 'mirror' } });
+}
+
 export default {
   async fetch(request, env, exec) {
     const url = new URL(request.url);
+    if (url.pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) return homeRoute(request, env);
     if (url.pathname === '/notify') {
       if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: { allow: 'POST' } });
       return notifyRoute(request, env, exec);
