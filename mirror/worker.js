@@ -101,7 +101,7 @@ async function storeRoute(request, env, id, sub, exec) {
     }
     const [raw, now] = await Promise.all([c.reader.readStore(id), c.reader.now()]);
     watch(raw, c.origin, exec, c.brand);
-    const html = renderStoreAppPage(c.brand, { baseUrl: c.origin, hostingOperator: c.config.hostingOperator }, pageStore(raw, c, now), { noindex: !!c.config.noindex });
+    const html = renderStoreAppPage(c.brand, { baseUrl: c.origin, hostingOperator: c.config.hostingOperator, hideDocsLink: !!c.config.hideDocsLink }, pageStore(raw, c, now), { noindex: !!c.config.noindex });
     return new Response(html, { headers: { 'content-type': HTML, 'cache-control': 'public, max-age=60', [RENDER_HEADER]: 'mirror' } });
   } catch (e) {
     if (await missingStore(c.reader, id)) return sub === 'agent.txt' ? new Response('없는 가게입니다', { status: 404 }) : notFound('없는 가게입니다.');

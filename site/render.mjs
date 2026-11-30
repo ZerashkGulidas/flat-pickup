@@ -101,8 +101,9 @@ function pageVersionDd(store) {
 
 // 프로토콜 문서 링크(명세 7.2 "문서 링크"): 가게 페이지에서 문서 쪽으로만 건다. 이름 묶음에 docsUrl이 있을 때만 낸다.
 // 사장이 다른 가게 페이지에서 알게 되는 길(가게에서 가게로, 작업기록 3.7·3.53)이기도 하다.
-function docsLink(brand) {
-  if (!/^https:\/\//.test(brand.docsUrl || '')) return '';
+// 가게가 끌 수 있다(미러 설정 mirror.json의 hideDocsLink, 2026-11-30 사용자 결정, 작업기록 3.57). 링크를 낼지는 가게가 정한다.
+function docsLink(brand, config = {}) {
+  if (config.hideDocsLink || !/^https:\/\//.test(brand.docsUrl || '')) return '';
   return `<p><a href="${esc(brand.docsUrl)}">${esc(brand.name)}${josa(brand.name, '란')}? 가게 사장님이라면 수수료 0%로 직접 등록하는 방법</a></p>\n`;
 }
 
@@ -211,7 +212,7 @@ ${pageVersionDd(store)}${store.test ? '<dt>시험 여부</dt><dd>이 가게는 �
 <footer>
 <p>판매자(사이버몰 운영자): ${esc(s.name)}${store.test ? '(가상)' : ''} · 호스팅: ${esc(config.hostingOperator || '정적 호스팅 제공자')}</p>
 <p>${esc(brand.keyword)}${josa(brand.keyword, '는')} 가게가 직접 등록하는 수수료 0% 직주문 경로다. 이 페이지는 가게 한 곳만 보여 준다.</p>
-${docsLink(brand)}</footer>`;
+${docsLink(brand, config)}</footer>`;
 }
 
 export function jsonLd(brand, config, store) {

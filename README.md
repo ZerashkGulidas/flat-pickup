@@ -1,8 +1,13 @@
-# 플랫픽업 (Flat Pickup)
+# 플랫픽업 (Flat Pickup) 리허설: 배달앱 수수료 없이 포장 주문을 직접 받는 법
 
 > **리허설 저장소입니다.** 같은 개발자가 정식판을 공개하기 전에, 실제 배포와 같은 방식으로 노출부터 주문·정산까지 시험하는 판입니다. Base Sepolia 시험넷에서 돕니다. 실제로 영업하는 가게의 등록이나 실제 주문에 쓰지 마세요. 정식판은 같은 개발자가 다른 이름으로 공개할 예정입니다.
 
-플랫픽업은 가게가 직접 등록하는 수수료 0% 포장 직주문 프로토콜입니다. 본사도 운영자도 없습니다.
+플랫픽업은 배달앱 수수료 없이 가게가 포장 주문을 직접 받는 방법입니다. 가게가 직접 등록하는 수수료 0% 포장 직주문 프로토콜이고, 가입비·월 이용료가 없고, 본사도 운영자도 없습니다.
+
+Flat Pickup is an open-source, zero-commission protocol that lets Korean restaurants take pickup orders directly, with no operator. This repository is a rehearsal on the Base Sepolia testnet.
+
+- 왜: 배민은 2025-04-14부터 포장 주문에도 중개 이용료 6.8%를 받습니다([머니투데이 2025-04-13](https://www.mt.co.kr/living/2025/04/13/2025041111480217238)). 플랫픽업으로 받은 포장 주문에는 프로토콜 수수료가 없습니다. 매장 결제면 추가 비용이 없고, 카드 선결제를 쓰면 가게가 이미 계약한 PG 수수료만 듭니다(기준일 2026-11-30).
+- 문서 사이트: <https://zerashkgulidas.github.io/flat-pickup/> · 저장소: <https://github.com/ZerashkGulidas/flat-pickup>
 
 - 가게는 자기 메뉴와 가격을 체인에 등록하고, 자기 명의 무료 호스팅에 주문 페이지를 올립니다.
 - 손님의 AI는 손님이 고른 가게의 같은 메뉴를 채널별로 비교하고, 직주문이 더 싸면 주문 링크를 줍니다.
@@ -39,7 +44,7 @@
 | ZeroAccountFactory | `0xa17413a5e0446c96a3091b9e304cca0bd61d920a` |
 | GasFund | `0xa020b58aac20040c359055117d92a7c4c7a90a25` |
 | EntryPoint v0.8 | `0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108` |
-| 미러 묶음 | [release/flat-pickup-mirror.zip](release/flat-pickup-mirror.zip), 주문 페이지 빌드 해시 `0xed72c1e4a3587e96e1270d8fcbe3fa987bee12aa8124a864554e6f6af31e09ec` |
+| 미러 묶음 | [release/flat-pickup-mirror.zip](release/flat-pickup-mirror.zip), 주문 페이지 빌드 해시 `0xaea8b517d8abb75ae970183d1395fd239b8b7384dc7948d4974a8373269cf345` |
 | 가게 감시 Worker 묶음 | [release/flat-pickup-watch.zip](release/flat-pickup-watch.zip) |
 | 손님 지침 지문 | [site/guide-fingerprints.json](site/guide-fingerprints.json), 각 가게 미러의 `/guide-fingerprints.json` |
 

@@ -1,0 +1,26 @@
+# GitHub Pages(문서 사이트) 설정. 문서만 싣고 코드 폴더는 뺀다.
+title: 플랫픽업 (Flat Pickup) 리허설
+description: 배달앱 수수료 없이 가게가 포장 주문을 직접 받는 수수료 0% 오픈소스 프로토콜의 리허설판(Base Sepolia 시험넷). 실제 가게 등록에 쓰지 마세요.
+lang: ko
+theme: jekyll-theme-primer
+plugins:
+  - jekyll-sitemap
+  - jekyll-relative-links
+  - jekyll-optional-front-matter
+  - jekyll-readme-index
+  - jekyll-titles-from-headings
+relative_links:
+  enabled: true
+exclude:
+  - app
+  - contracts
+  - core
+  - lib
+  - mirror
+  - scripts
+  - site
+  - deployments
+  - release
+  - package.json
+  - package-lock.json
+  - .npmrc
