@@ -14,12 +14,17 @@ import {Execution} from "@openzeppelin/contracts/interfaces/draft-IERC7579.sol";
 import {ERC7579Utils} from "@openzeppelin/contracts/account/utils/draft-ERC7579Utils.sol";
 import {ERC4337Utils} from "@openzeppelin/contracts/account/utils/draft-ERC4337Utils.sol";
 
+interface IKeyBook {
+    function noteSigner(bytes32 qx, bytes32 qy) external;
+}
+
 /// 패스키 스마트 계정(명세 2.5). 손님과 가게가 같은 계정을 쓴다.
 /// OpenZeppelin의 Account(ERC-4337), SignerWebAuthn(패스키 서명 검증), ERC7821(묶음 실행)을 조립했고,
-/// 직접 짠 부분은 초기화, 실행 권한, 호출 제한뿐이다. 관리자·업그레이드·키 교체 함수는 없다.
+/// 직접 짠 부분은 초기화, 실행 권한, 호출 제한, 패스키 바꾸기뿐이다. 관리자·업그레이드 함수는 없다.
 /// 팩토리가 최소 프록시(ERC-1167)로 복제해 쓴다. 이 구현 계약 자체는 서명을 받지 않는다.
 ///
 /// 호출 제한(명세 2.5, 작업기록 3.29·3.52): 이 계정은 StoreRegistry와 OrderEscrow만 부르고 ETH를 보내지 않는다.
+/// 예외는 가게 금고(StoreVault, 작업기록 3.69)다. 금고에 넣기(deposit, ETH를 보냄)와 자기 가게 금고에서 꺼내기(withdraw)만 부를 수 있다.
 /// 나쁜 주문 페이지 버전이 서명을 받아 가도 다른 주소로 돈을 옮기거나 다른 계약을 부를 수 없게 하려는 것이다.
 /// 검증 단계(validateUserOp)에서 서명 실패로 돌려주고, 실행 단계(execute)에서도 한 번 더 막는다.
 /// 토큰 에스크로 단계의 결제 토큰 approve(OrderEscrow, 주문당 상한 이하)는 그때 새 버전에서 더한다.
@@ -31,17 +36,24 @@ import {ERC4337Utils} from "@openzeppelin/contracts/account/utils/draft-ERC4337U
 /// 서명 형식: 0xd0 || validUntil(6바이트) || r || s(71바이트, s는 곡선 차수의 절반 이하), 서명한 값은 sha256(UserOperation 해시 || validUntil)
 /// (WebCrypto ECDSA가 메시지를 SHA-256으로 해시한다). 독립 검토(작업기록 3.62)에 따라 키 작업은 ① 전용 nonce 열(ORDER_KEY_NONCE_KEY)만 써서
 /// 패스키 작업의 순번을 건드리지 못하고(가스 기금도 하루 횟수를 따로 센다) ② 페이마스터(가스 기금)가 있어야 하며 ③ 유효 기한이 있어야 한다.
+///
+/// 패스키 바꾸기(계정 옮기기, 명세 5.4, 작업기록 3.71): 패스키는 주문 페이지 주소(도메인)에 묶여, 가게가 주소를 바꾸면 새 주소에서 만든 패스키는
+/// 이 계정에 서명할 수 없다. 지금 패스키로 서명한 묶음 안의 자기 호출(setSigner)로 새 패스키 공개키를 서명자로 바꾼다. 계정 주소, 주문 기록,
+/// 가게 소유, 단골 관계가 그대로 남는다. 바꾼 뒤 팩토리에 새 공개키 → 이 계정을 적어, 새 패스키로 계정을 다시 찾을 수 있게 한다.
 contract ZeroAccount is Account, SignerWebAuthn, ERC7821, Initializable {
     IEntryPoint private immutable _entryPoint;
     address private immutable _self;
     address private immutable _registry;
     address private immutable _escrow;
+    address private immutable _vault;
+    address private immutable _factory;
 
     error CallNotAllowed(uint256 index);
     error NotSelf();
     error BadOrderKey();
 
     event OrderKeySet(bytes32 x, bytes32 y);
+    event SignerChanged(bytes32 qx, bytes32 qy);
 
     bytes1 private constant ORDER_KEY_SIG = 0xd0;
     /// 주문 처리 키 작업이 쓰는 nonce 열(UserOperation nonce의 위 192비트). 패스키 작업은 0열을 쓴다.
@@ -49,6 +61,8 @@ contract ZeroAccount is Account, SignerWebAuthn, ERC7821, Initializable {
     bytes4 private constant ACCEPT = bytes4(keccak256("accept(uint64,bytes32)"));
     bytes4 private constant MARK_READY = bytes4(keccak256("markReady(uint64)"));
     bytes4 private constant SUBMIT_CODE = bytes4(keccak256("submitCode(uint64,bytes32)"));
+    bytes4 private constant VAULT_DEPOSIT = bytes4(keccak256("deposit(uint64)"));
+    bytes4 private constant VAULT_WITHDRAW = bytes4(keccak256("withdraw(uint64,address,uint256)"));
 
     // 주문 처리 키(없으면 0, 0). 복제본(계정)의 저장 공간에 있다.
     bytes32 private _okX;
@@ -59,13 +73,16 @@ contract ZeroAccount is Account, SignerWebAuthn, ERC7821, Initializable {
     bytes32 private constant GX = 0x6b17d1f2e12c4247f8bce6e563a440f277037d812deb33a0f4a13945d898c296;
     bytes32 private constant GY = 0x4fe342e2fe1a7f9b8ee7eb4a7c0f9e162bce33576b315ececbb6406837bf51f5;
 
-    constructor(IEntryPoint ep, address registry, address escrow) SignerP256(GX, GY) {
+    /// 팩토리가 만든다(msg.sender = 팩토리). vault는 가게 금고 주소다.
+    constructor(IEntryPoint ep, address registry, address escrow, address vault) SignerP256(GX, GY) {
         // 주소 0은 ERC-7579 묶음에서 address(this)로 바뀌어 자기 호출이 열리므로 받지 않는다(독립 검토, 작업기록 3.62).
-        if (registry == address(0) || escrow == address(0)) revert CallNotAllowed(0);
+        if (registry == address(0) || escrow == address(0) || vault == address(0)) revert CallNotAllowed(0);
         _entryPoint = ep;
         _self = address(this);
         _registry = registry;
         _escrow = escrow;
+        _vault = vault;
+        _factory = msg.sender;
         _disableInitializers();
     }
 
@@ -83,6 +100,11 @@ contract ZeroAccount is Account, SignerWebAuthn, ERC7821, Initializable {
         return (_registry, _escrow);
     }
 
+    /// 가게 금고 주소(금고에 넣기·꺼내기만 부를 수 있다).
+    function vault() external view returns (address) {
+        return _vault;
+    }
+
     /// 주문 처리 키(x, y). 없으면 (0, 0).
     function orderKey() external view returns (bytes32 x, bytes32 y) {
         return (_okX, _okY);
@@ -95,6 +117,18 @@ contract ZeroAccount is Account, SignerWebAuthn, ERC7821, Initializable {
         _okX = x;
         _okY = y;
         emit OrderKeySet(x, y);
+    }
+
+    /// 서명자(패스키 공개키)를 바꾼다(계정 옮기기). 계정 자신의 호출로만 된다(지금 패스키로 서명한 묶음 안).
+    /// 주문 처리 키는 지운다(옛 기기에 남은 키로 새 주소의 가게를 처리하지 않게). 팩토리에 새 공개키 → 이 계정을 적는다.
+    function setSigner(bytes32 qx, bytes32 qy) external {
+        if (msg.sender != address(this)) revert NotSelf();
+        if (!P256.isValidPublicKey(qx, qy)) revert BadOrderKey();
+        _setSigner(qx, qy);
+        _okX = 0;
+        _okY = 0;
+        IKeyBook(_factory).noteSigner(qx, qy);
+        emit SignerChanged(qx, qy);
     }
 
     /// 호출 제한을 어기는 작업은 서명과 상관없이 검증 실패다. 번들러가 받지 않으므로 가스도 들지 않는다.
@@ -131,11 +165,20 @@ contract ZeroAccount is Account, SignerWebAuthn, ERC7821, Initializable {
         super.execute(mode, executionData);
     }
 
-    /// 허용 호출: StoreRegistry·OrderEscrow, 그리고 계정 자신의 setOrderKey. 보내는 돈은 0.
+    /// 허용 호출: StoreRegistry·OrderEscrow, 계정 자신의 setOrderKey·setSigner, 가게 금고의 deposit(ETH를 보냄)·withdraw.
+    /// 돈을 보낼 수 있는 곳은 금고 deposit뿐이다.
     function _allowedCall(Execution calldata c) private view returns (bool) {
+        if (c.target == _vault && c.callData.length >= 4) {
+            bytes4 vs = bytes4(c.callData[0:4]);
+            if (vs == VAULT_DEPOSIT) return c.callData.length == 36;
+            if (vs == VAULT_WITHDRAW) return c.value == 0 && c.callData.length == 100;
+            return false;
+        }
         if (c.value != 0) return false;
         if (c.target == _registry || c.target == _escrow) return true;
-        return c.target == address(this) && c.callData.length == 68 && bytes4(c.callData[0:4]) == this.setOrderKey.selector;
+        if (c.target != address(this) || c.callData.length != 68) return false;
+        bytes4 sel = bytes4(c.callData[0:4]);
+        return sel == this.setOrderKey.selector || sel == this.setSigner.selector;
     }
 
     /// 주문 처리 키가 서명할 수 있는 호출: OrderEscrow의 accept·markReady·submitCode, 보내는 돈 0.

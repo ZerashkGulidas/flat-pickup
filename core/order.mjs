@@ -28,7 +28,7 @@ export function canonicalMirror(origin) {
   const h = u.hostname.toLowerCase();
   const m = h.match(/^(?:[a-z0-9-]+\.)*([a-z0-9-]+)\.pages\.dev$/);
   if (m) return { origin: `https://${m[1]}.pages.dev`, alias: h !== `${m[1]}.pages.dev` };
-  if (h === 'localhost' || h === '127.0.0.1') return { origin: u.origin, alias: false };
+  if (h === 'localhost' || h.endsWith('.localhost') || h === '127.0.0.1') return { origin: u.origin, alias: false }; // 로컬 시험
   return null;
 }
 
@@ -86,10 +86,13 @@ export function checkDraft(d) {
   const errors = [];
   const warnings = [];
   if (!d || typeof d !== 'object' || Array.isArray(d)) return { errors: ['초안이 JSON 객체가 아닙니다'], warnings };
-  if (d.posted != null) warnings.push('다른 채널(배민 등) 가격(posted)은 저장하지 않아 빼고 올립니다. 배민 가격은 손님이 그때 본 값으로 비교합니다');
+  if (d.posted != null) warnings.push('배민 같은 다른 앱 가격이 들어 있어 빼고 올립니다(다른 앱 가격은 저장하지 않습니다. 손님이 그때 본 값으로만 비교합니다)');
   const unknown = Object.keys(d).filter((k) => !DRAFT_KEYS.includes(k) && k !== 'posted');
   if (unknown.length) warnings.push(`모르는 칸은 빼고 올립니다: ${unknown.join(', ')}`);
   if (!d.seller?.name) errors.push('상호(seller.name)가 없습니다');
+  // 가게 위치(작업기록 3.73): 근처 가게 찾기가 쓰는 좌표. 있으면 숫자 범위만 본다.
+  const geo = d.seller?.geo;
+  if (geo != null && !(typeof geo === 'object' && Number.isFinite(geo.lat) && Number.isFinite(geo.lng) && Math.abs(geo.lat) <= 90 && Math.abs(geo.lng) <= 180)) errors.push('가게 위치(seller.geo)는 {"lat": 위도, "lng": 경도} 숫자여야 합니다');
   const items = Array.isArray(d.items) ? d.items : [];
   if (!items.length) errors.push('메뉴(items)가 없습니다');
   const ids = new Set();

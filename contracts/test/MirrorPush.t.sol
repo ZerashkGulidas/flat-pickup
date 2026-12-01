@@ -95,6 +95,50 @@ contract MirrorPushTest is Base {
         assertEq(reg.pushTargetsOf(b).length, 1);
     }
 
+    // 받을 곳 빼기(작업기록 3.72): 7일 뒤 적용, 그동안 목록에 남고 예정이 공개된다, cancelLinks로 취소, 빠진 칸은 다시 쓴다
+    function test_pushTargets_removeAfterDelay() public {
+        vm.prank(store);
+        reg.addPushTarget(sid, T);
+        vm.prank(store);
+        reg.addPushTarget(sid, bytes("second"));
+        vm.prank(store);
+        reg.removePushTarget(sid, 0);
+        (, uint64[] memory at) = reg.pushSlotsOf(sid);
+        assertEq(at[0], block.timestamp + 7 days, "removal scheduled");
+        assertEq(reg.pushRemovalPendingAt(sid), block.timestamp + 7 days, "pending visible");
+        assertEq(reg.pushTargetsOf(sid).length, 2, "still listed during the delay");
+        skip(7 days);
+        bytes[] memory t = reg.pushTargetsOf(sid);
+        assertEq(t.length, 1, "removed after the delay");
+        assertEq(uint256(keccak256(t[0])), uint256(keccak256(bytes("second"))));
+        assertEq(reg.pushRemovalPendingAt(sid), 0, "no longer pending");
+        // 빠진 칸을 다시 쓴다
+        vm.prank(store);
+        reg.addPushTarget(sid, bytes("third"));
+        (bytes[] memory all, uint64[] memory at2) = reg.pushSlotsOf(sid);
+        assertEq(all.length, 2, "slot reused");
+        assertEq(at2[0], 0);
+        assertEq(uint256(keccak256(all[0])), uint256(keccak256(bytes("third"))));
+    }
+
+    function test_pushTargets_removalCancelledWithLinks() public {
+        vm.prank(store);
+        reg.addPushTarget(sid, T);
+        vm.prank(store);
+        reg.removePushTarget(sid, 0);
+        vm.prank(store);
+        reg.cancelLinks(sid);
+        assertEq(reg.pushRemovalPendingAt(sid), 0, "cancelled");
+        skip(8 days);
+        assertEq(reg.pushTargetsOf(sid).length, 1, "kept");
+        vm.prank(bob);
+        vm.expectRevert(StoreRegistry.NotStore.selector);
+        reg.removePushTarget(sid, 0);
+        vm.prank(store);
+        vm.expectRevert(StoreRegistry.BadPushTarget.selector);
+        reg.removePushTarget(sid, 5);
+    }
+
     function test_pushTargets_onlyOwner() public {
         vm.prank(bob);
         vm.expectRevert(StoreRegistry.NotStore.selector);

@@ -10,7 +10,7 @@ import {IERC7821} from "@openzeppelin/contracts/interfaces/draft-IERC7821.sol";
 import {Base64} from "@openzeppelin/contracts/utils/Base64.sol";
 import {ZeroAccount} from "../src/account/ZeroAccount.sol";
 import {ZeroAccountFactory} from "../src/account/ZeroAccountFactory.sol";
-import {GasFund} from "../src/account/GasFund.sol";
+import {StoreVault} from "../src/account/StoreVault.sol";
 import {OrderEscrow} from "../src/OrderEscrow.sol";
 import {StoreRegistry} from "../src/StoreRegistry.sol";
 import {ItemPrice} from "../src/Types.sol";
@@ -19,11 +19,14 @@ interface IEntryPointHash {
     function getUserOpHash(PackedUserOperation calldata) external view returns (bytes32);
 }
 
-/// 패스키 계정 + 가스 기금으로 MVP 포장 주문(매장 결제)을 끝까지 돌린다(명세 2.5·2.10).
+/// 패스키 계정 + 가게 금고로 MVP 포장 주문(매장 결제)을 끝까지 돌린다(명세 2.5·2.10, 작업기록 3.69).
+/// 가게 등록은 가게 계정이 자기 ETH로 내고 같은 서명에서 금고에 넣는다. 그 뒤 그 가게에 대한 모든 작업은 그 가게 금고가 낸다.
 contract AccountTest is Base {
     IEntryPoint ep;
     ZeroAccountFactory factory;
-    GasFund fund;
+    StoreVault fund;
+    /// 대납할 가게 금고(paymasterData의 가게번호). storeRegister가 정한다.
+    uint64 payStore;
     address payable bundler = payable(address(0xB0D1E));
 
     uint256 constant P256_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551;
@@ -34,23 +37,25 @@ contract AccountTest is Base {
     function setUp() public {
         deploy(false); // MVP: 토큰 꺼짐
         ep = IEntryPoint(address(new EntryPoint()));
-        factory = new ZeroAccountFactory(ep, address(reg), address(esc));
-        fund = new GasFund(
+        // 계정 구현은 금고 주소를, 금고는 팩토리·계정 코드 해시를 안다. 금고 주소를 미리 계산해 팩토리에 넘긴다(배포 스크립트도 같다).
+        address predicted = vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1);
+        factory = new ZeroAccountFactory(ep, address(reg), address(esc), predicted);
+        fund = new StoreVault(
             ep,
             address(factory),
             factory.cloneCodeHash(),
             address(reg),
             address(esc),
-            GasFund.Limits({
+            StoreVault.Limits({
                 perAccountDaily: 3,
-                dailyBudget: 1 ether,
+                storeDailyBudget: 1 ether,
                 maxCostPerOp: 0.05 ether,
                 maxFeePerGas: 100 gwei,
                 maxCalls: 4
             })
         );
+        assertTrue(address(fund) == predicted, "vault at predicted address");
         vm.deal(address(this), 10 ether);
-        fund.fund{value: 2 ether}();
         fund.addStake{value: 0.1 ether}(1 days);
     }
 
@@ -81,7 +86,7 @@ contract AccountTest is Base {
         op.accountGasLimits = bytes32((uint256(1_500_000) << 128) | 1_500_000);
         op.preVerificationGas = 60_000;
         op.gasFees = bytes32((uint256(1 gwei) << 128) | 2 gwei);
-        op.paymasterAndData = abi.encodePacked(address(fund), uint128(200_000), uint128(100_000));
+        op.paymasterAndData = abi.encodePacked(address(fund), uint128(200_000), uint128(100_000), payStore);
     }
 
     /// 브라우저 패스키가 만드는 것과 같은 모양의 WebAuthn 서명을 만든다.
@@ -117,7 +122,7 @@ contract AccountTest is Base {
     }
 
     function notSponsored(uint8 reason) internal pure returns (bytes memory) {
-        return abi.encodeWithSelector(GasFund.NotSponsored.selector, reason);
+        return abi.encodeWithSelector(StoreVault.NotSponsored.selector, reason);
     }
 
     function contains(bytes memory hay, bytes memory needle) internal pure returns (bool) {
@@ -141,20 +146,27 @@ contract AccountTest is Base {
         send(op);
     }
 
+    uint256 constant VAULT_DEPOSIT = 1 ether;
+
+    /// 가게 등록: 사장이 가게 계정 주소로 ETH를 보내 두고(여기서는 vm.deal), 등록과 금고 넣기를 한 서명으로 한다.
+    /// 이 작업은 페이마스터 없이 계정이 자기 ETH로 낸다.
     function storeRegister() internal returns (uint64 id) {
         ItemPrice[] memory items = new ItemPrice[](1);
         items[0] = ItemPrice(1, FOOD);
         (bytes32 qx,) = key(STORE_PK);
-        run(
-            STORE_PK,
-            address(reg),
-            abi.encodeCall(
-                StoreRegistry.register,
-                (bytes('{"v":1}'), items, new ItemPrice[](0), 2818, qx, params(4))
-            ),
-            true
-        );
         id = sid + 1;
+        address acct = accountOf(STORE_PK);
+        vm.deal(acct, VAULT_DEPOSIT + 0.1 ether);
+        Execution[] memory calls = new Execution[](2);
+        calls[0] = Execution(
+            address(reg), 0, abi.encodeCall(StoreRegistry.register, (bytes('{"v":1}'), items, new ItemPrice[](0), 2818, qx, params(4)))
+        );
+        calls[1] = Execution(address(fund), VAULT_DEPOSIT, abi.encodeCall(StoreVault.deposit, (id)));
+        PackedUserOperation memory op = buildOp(STORE_PK, abi.encodeCall(IERC7821.execute, (BATCH, abi.encode(calls))), true);
+        op.paymasterAndData = "";
+        sign(STORE_PK, op);
+        send(op);
+        payStore = id;
     }
 
     function placeArgs(uint64 storeId) internal pure returns (OrderEscrow.PlaceArgs memory) {
@@ -216,12 +228,12 @@ contract AccountTest is Base {
 
     // ---------- 시험 ----------
 
-    function test_fullOrderWithPasskeysAndGasFund() public {
-        uint256 before = fund.balance();
+    function test_fullOrderWithPasskeysAndStoreVault() public {
         uint64 storeId = storeRegister();
         address storeAcct = accountOf(STORE_PK);
         assertTrue(reg.ownerOf(storeId) == storeAcct, "store owner is passkey account");
-        assertEq(storeAcct.balance, 0, "store account holds no ETH");
+        assertEq(fund.vaultOf(storeId), VAULT_DEPOSIT, "registration filled the vault in the same signature");
+        uint256 before = fund.vaultOf(storeId);
 
         run(CUSTOMER_PK, address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId))), true);
         uint64 orderId = 1;
@@ -233,8 +245,9 @@ contract AccountTest is Base {
         skip(1 days); // 가게 하루 상한(3회)을 넘지 않게 날을 넘긴다
         run(STORE_PK, address(esc), abi.encodeCall(OrderEscrow.submitCode, (orderId, CODE)), false);
         assertEq(status(orderId), uint256(OrderEscrow.Status.Settled));
-        assertTrue(fund.balance() < before, "gas fund paid");
+        assertTrue(fund.vaultOf(storeId) < before, "store vault paid");
         assertEq(accountOf(CUSTOMER_PK).balance, 0, "customer paid nothing");
+        assertTrue(fund.balance() >= fund.vaultOf(storeId), "vaults never exceed the EntryPoint deposit");
     }
 
     function test_wrongPasskeyRejected() public {
@@ -299,7 +312,7 @@ contract AccountTest is Base {
         storeRegister();
         PackedUserOperation memory op = buildOp(STORE_PK, batch(address(0xDEAD), hex"12345678"), false);
         sign(STORE_PK, op);
-        expectFail(op, notSponsored(9));
+        expectFail(op, notSponsored(10));
     }
 
     function test_executeRejectsOtherTargetsEvenFromEntryPoint() public {
@@ -316,17 +329,20 @@ contract AccountTest is Base {
         storeRegister();
         (address r, address e) = ZeroAccount(payable(accountOf(STORE_PK))).allowedTargets();
         assertTrue(r == address(reg) && e == address(esc), "targets");
+        assertTrue(ZeroAccount(payable(accountOf(STORE_PK))).vault() == address(fund), "vault");
     }
 
     // 가스 기금의 같은 검사(겹으로 둔 것)는 계정 검사 뒤라 handleOps로는 닿지 않으므로 직접 부른다.
     function test_fundRejectsOtherTargets() public {
+        storeRegister();
         PackedUserOperation memory op = buildOp(CUSTOMER_PK, batch(address(0xDEAD), hex"12345678"), true);
         vm.prank(address(ep));
-        vm.expectRevert(notSponsored(9));
+        vm.expectRevert(notSponsored(10));
         fund.validatePaymasterUserOp(op, bytes32(0), 0.001 ether);
     }
 
     function test_fundRejectsValueTransfer() public {
+        storeRegister();
         Execution[] memory calls = new Execution[](1);
         calls[0] = Execution(address(esc), 1, "");
         PackedUserOperation memory op =
@@ -338,7 +354,8 @@ contract AccountTest is Base {
 
     function test_fundRejectsForeignAccount() public {
         // 팩토리를 거치지 않은 계정(다른 팩토리·일반 계약)은 대납하지 않는다.
-        ZeroAccountFactory other = new ZeroAccountFactory(ep, address(reg), address(esc));
+        storeRegister();
+        ZeroAccountFactory other = new ZeroAccountFactory(ep, address(reg), address(esc), address(fund));
         (bytes32 qx, bytes32 qy) = key(CUSTOMER_PK);
         PackedUserOperation memory op = buildOp(CUSTOMER_PK, batch(address(reg), hex""), false);
         op.sender = other.getAddress(qx, qy);
@@ -348,7 +365,8 @@ contract AccountTest is Base {
     }
 
     function test_perAccountDailyLimit() public {
-        uint64 storeId = storeRegister(); // 가게 1회
+        uint64 storeId = storeRegister(); // 등록은 계정이 직접 냈다(세지 않음)
+        run(STORE_PK, address(reg), abi.encodeCall(StoreRegistry.setActive, (storeId, true)), false); // 1회
         run(STORE_PK, address(reg), abi.encodeCall(StoreRegistry.setActive, (storeId, true)), false); // 2회
         run(STORE_PK, address(reg), abi.encodeCall(StoreRegistry.setActive, (storeId, true)), false); // 3회
         PackedUserOperation memory op =
@@ -380,6 +398,7 @@ contract AccountTest is Base {
     }
 
     function test_fundRejectsExpensiveOp() public {
+        storeRegister();
         PackedUserOperation memory op =
             buildOp(CUSTOMER_PK, batch(address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(1)))), true);
         op.gasFees = bytes32((uint256(1 gwei) << 128) | 200 gwei); // 가스 가격 상한 100 gwei 초과
@@ -387,29 +406,28 @@ contract AccountTest is Base {
         expectFail(op, notSponsored(1)); // maxCost가 작업당 상한보다 먼저 걸린다
     }
 
-    function test_dailyBudgetExhausted() public {
-        // 하루 예산 0.007 ETH. 작업 하나의 maxCost는 약 0.0067 ETH(가스 한도 합 336만 × 2 gwei).
-        // 계정을 만드는 첫 작업이 0.0003 ETH(15만 가스) 넘게 쓰면 같은 날 두 번째 작업은 예산을 넘는다.
-        GasFund small = new GasFund(
+    function test_storeDailyBudgetExhausted() public {
+        // 가게 하루 예산 0.007 ETH. 작업 하나의 maxCost는 약 0.0067 ETH(가스 한도 합 336만 × 2 gwei).
+        // 첫 작업이 예약 뒤 실제 비용만 쓰더라도, 같은 날 두 번째 작업은 "쓴 양 + maxCost > 하루 예산"이라 다음 날로 미뤄진다.
+        uint64 storeId = storeRegister();
+        StoreVault small = new StoreVault(
             ep, address(factory), factory.cloneCodeHash(), address(reg), address(esc),
-            GasFund.Limits({perAccountDaily: 100, dailyBudget: 0.007 ether, maxCostPerOp: 0.007 ether, maxFeePerGas: 100 gwei, maxCalls: 4})
+            StoreVault.Limits({perAccountDaily: 100, storeDailyBudget: 0.007 ether, maxCostPerOp: 0.007 ether, maxFeePerGas: 100 gwei, maxCalls: 4})
         );
-        small.fund{value: 1 ether}();
+        small.deposit{value: 1 ether}(storeId);
         small.addStake{value: 0.1 ether}(1 days);
 
-        PackedUserOperation memory op1 = buildOp(STORE_PK, batch(address(reg), hex""), true);
-        op1.callData = batch(address(reg), abi.encodeCall(StoreRegistry.setActive, (sid, true)));
-        op1.paymasterAndData = abi.encodePacked(address(small), uint128(200_000), uint128(100_000));
+        PackedUserOperation memory op1 = buildOp(STORE_PK, batch(address(reg), abi.encodeCall(StoreRegistry.setActive, (storeId, true))), false);
+        op1.paymasterAndData = abi.encodePacked(address(small), uint128(200_000), uint128(100_000), storeId);
         sign(STORE_PK, op1);
-        // 이 계정은 가게 주인이 아니라 setActive가 실패하지만, 대납은 이뤄지고 사용량이 기록된다
         send(op1);
-        (, uint128 spent) = small.budget();
+        (, uint128 spent) = small.storeBudget(storeId);
         assertTrue(spent > 0, "first op of the day sponsored");
 
-        PackedUserOperation memory op2 = buildOp(STORE_PK, batch(address(reg), abi.encodeCall(StoreRegistry.setActive, (sid, true))), false);
-        op2.paymasterAndData = abi.encodePacked(address(small), uint128(200_000), uint128(100_000));
+        PackedUserOperation memory op2 = buildOp(STORE_PK, batch(address(reg), abi.encodeCall(StoreRegistry.setActive, (storeId, true))), false);
+        op2.paymasterAndData = abi.encodePacked(address(small), uint128(200_000), uint128(100_000), storeId);
         sign(STORE_PK, op2);
-        expectFail(op2, bytes("AA32 paymaster expired or not due")); // 오늘 쓴 양 + maxCost > 하루 예산
+        expectFail(op2, bytes("AA32 paymaster expired or not due"));
 
         skip(1 days);
         sign(STORE_PK, op2);
@@ -418,16 +436,174 @@ contract AccountTest is Base {
 
     function test_constructorRejectsOpAboveBudget() public {
         bytes32 h = factory.cloneCodeHash(); // expectRevert는 바로 다음 호출에 걸리므로 먼저 읽는다
-        vm.expectRevert(GasFund.BadLimits.selector);
-        new GasFund(
+        vm.expectRevert(StoreVault.BadLimits.selector);
+        new StoreVault(
             ep, address(factory), h, address(reg), address(esc),
-            GasFund.Limits({perAccountDaily: 1, dailyBudget: 1 ether, maxCostPerOp: 2 ether, maxFeePerGas: 1 gwei, maxCalls: 1})
+            StoreVault.Limits({perAccountDaily: 1, storeDailyBudget: 1 ether, maxCostPerOp: 2 ether, maxFeePerGas: 1 gwei, maxCalls: 1})
         );
     }
 
-    function test_noWithdrawFunction() public view {
-        // GasFund에는 인출·스테이크 해제 함수가 없다(관리자 없음). 잔액은 대납으로만 줄어든다.
-        assertTrue(fund.balance() == 2 ether, "funded");
+    // ---------- 가게 금고(작업기록 3.69) ----------
+
+    function test_vault_reservesMaxCostAndRefunds() public {
+        uint64 storeId = storeRegister();
+        uint256 before = fund.vaultOf(storeId);
+        run(STORE_PK, address(reg), abi.encodeCall(StoreRegistry.setActive, (storeId, true)), false);
+        uint256 spent = before - fund.vaultOf(storeId);
+        assertTrue(spent > 0, "charged");
+        // maxCost = (검증 150만 + 실행 150만 + 사전 6만 + 페이마스터 20만 + 사후 10만) × 2 gwei ≈ 0.0067 ETH. 실제 비용은 훨씬 적다.
+        assertTrue(spent < 0.005 ether, "refunded the unused reservation");
+        assertTrue(fund.balance() >= fund.vaultOf(storeId), "vaults never exceed the EntryPoint deposit");
+    }
+
+    function test_vault_emptyVaultNotSponsored() public {
+        uint64 storeId = storeRegister();
+        // 주인이 금고를 다 꺼내면 그 가게에 대한 작업은 대납되지 않는다(손님 주문도)
+        fund.deposit{value: 1 ether}(sid); // 다른 가게 금고는 차 있다(EntryPoint 잔액은 충분)
+        address acct = accountOf(STORE_PK);
+        uint256 all = fund.vaultOf(storeId);
+        vm.prank(acct);
+        fund.withdraw(storeId, payable(acct), all);
+        PackedUserOperation memory op =
+            buildOp(CUSTOMER_PK, batch(address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId)))), true);
+        sign(CUSTOMER_PK, op);
+        expectFail(op, notSponsored(12));
+    }
+
+    function test_vault_otherStoresVaultCannotPay() public {
+        uint64 storeId = storeRegister();
+        // sid(기본 시험 가게)의 주문을 storeId 금고로 내려 하면 거부한다
+        PackedUserOperation memory op =
+            buildOp(CUSTOMER_PK, batch(address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(sid)))), true);
+        sign(CUSTOMER_PK, op);
+        expectFail(op, notSponsored(10));
+        // 가게번호 없이(paymasterData 없음) 보내도 거부한다
+        op = buildOp(CUSTOMER_PK, batch(address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId)))), true);
+        op.paymasterAndData = abi.encodePacked(address(fund), uint128(200_000), uint128(100_000));
+        sign(CUSTOMER_PK, op);
+        expectFail(op, notSponsored(11));
+    }
+
+    function test_vault_nonOwnerRegistryCallNotSponsored() public {
+        uint64 storeId = storeRegister();
+        // 손님 계정이 이 가게 금고로 레지스트리를 부르려 하면(주인이 아니라 어차피 실패할 일) 대납하지 않는다
+        PackedUserOperation memory op =
+            buildOp(CUSTOMER_PK, batch(address(reg), abi.encodeCall(StoreRegistry.setActive, (storeId, false))), true);
+        sign(CUSTOMER_PK, op);
+        expectFail(op, notSponsored(10));
+    }
+
+    function test_vault_orderCallsOfOtherStoreNotSponsored() public {
+        uint64 storeId = storeRegister();
+        run(CUSTOMER_PK, address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId))), true);
+        // 없는 주문(가게번호 0)에 대한 호출은 어느 금고도 내지 않는다
+        PackedUserOperation memory op = buildOp(CUSTOMER_PK, batch(address(esc), abi.encodeCall(OrderEscrow.cancel, (uint64(99)))), false);
+        sign(CUSTOMER_PK, op);
+        expectFail(op, notSponsored(10));
+        // 자기 주문 취소는 그 가게 금고가 낸다
+        run(CUSTOMER_PK, address(esc), abi.encodeCall(OrderEscrow.cancel, (uint64(1))), false);
+        assertEq(status(1), uint256(OrderEscrow.Status.Refunded));
+    }
+
+    function test_vault_depositAnyoneWithdrawOwnerOnly() public {
+        uint64 storeId = storeRegister();
+        // 누구나 채울 수 있다(단골·상인회)
+        vm.deal(address(0xBEEF), 1 ether);
+        vm.prank(address(0xBEEF));
+        fund.deposit{value: 0.2 ether}(storeId);
+        assertEq(fund.vaultOf(storeId), VAULT_DEPOSIT + 0.2 ether);
+        // 없는 가게번호에는 넣을 수 없다
+        vm.expectRevert(StoreVault.NoStore.selector);
+        fund.deposit{value: 1}(storeId + 5);
+        // 꺼내기는 주인 계정만
+        vm.prank(address(0xBEEF));
+        vm.expectRevert(StoreVault.NotOwner.selector);
+        fund.withdraw(storeId, payable(address(0xBEEF)), 1);
+        address acct = accountOf(STORE_PK);
+        vm.prank(acct);
+        vm.expectRevert(StoreVault.Insufficient.selector);
+        fund.withdraw(storeId, payable(acct), 100 ether);
+    }
+
+    function test_vault_withdrawByPasskeySponsoredByOwnVault() public {
+        uint64 storeId = storeRegister();
+        address acct = accountOf(STORE_PK);
+        uint256 before = acct.balance;
+        run(STORE_PK, address(fund), abi.encodeCall(StoreVault.withdraw, (storeId, payable(acct), 0.3 ether)), false);
+        assertEq(acct.balance, before + 0.3 ether, "withdrawn to the account");
+        assertTrue(fund.vaultOf(storeId) < VAULT_DEPOSIT - 0.3 ether, "gas also came from the vault");
+    }
+
+    function test_account_vaultCallsOnly_depositAndWithdraw() public {
+        uint64 storeId = storeRegister();
+        // 금고의 다른 함수(addStake)나 다른 주소로 돈 보내기는 계정이 거부한다
+        Execution[] memory calls = new Execution[](1);
+        calls[0] = Execution(address(fund), 1, abi.encodeCall(StoreVault.addStake, (1)));
+        assertEq(accountValidation(STORE_PK, abi.encodeCall(IERC7821.execute, (BATCH, abi.encode(calls)))), ERC4337Utils.SIG_VALIDATION_FAILED, "addStake");
+        calls[0] = Execution(address(0xDEAD), 1, "");
+        assertEq(accountValidation(STORE_PK, abi.encodeCall(IERC7821.execute, (BATCH, abi.encode(calls)))), ERC4337Utils.SIG_VALIDATION_FAILED, "send eth");
+        calls[0] = Execution(address(fund), 1, abi.encodeCall(StoreVault.deposit, (storeId)));
+        assertEq(accountValidation(STORE_PK, abi.encodeCall(IERC7821.execute, (BATCH, abi.encode(calls)))), ERC4337Utils.SIG_VALIDATION_SUCCESS, "deposit");
+        calls[0] = Execution(address(fund), 1, abi.encodeCall(StoreVault.withdraw, (storeId, payable(address(1)), 1)));
+        assertEq(accountValidation(STORE_PK, abi.encodeCall(IERC7821.execute, (BATCH, abi.encode(calls)))), ERC4337Utils.SIG_VALIDATION_FAILED, "withdraw with value");
+    }
+
+    // ---------- 패스키 바꾸기(계정 옮기기, 작업기록 3.71) ----------
+
+    uint256 constant NEW_STORE_PK = 0x5703E2;
+
+    function test_setSigner_movesAccountToNewPasskey() public {
+        uint64 storeId = storeRegister();
+        skip(1 days);
+        setOrderKeyWithPasskey(ORDER_KEY_PK);
+        address acct = accountOf(STORE_PK);
+        (bytes32 nx, bytes32 ny) = key(NEW_STORE_PK);
+        run(STORE_PK, acct, abi.encodeCall(ZeroAccount.setSigner, (nx, ny)), false);
+        // 팩토리가 새 공개키로 이 계정을 찾는다
+        assertTrue(factory.accountOf(nx, ny) == acct, "factory maps the new key to the account");
+        // 주문 처리 키는 지워졌다
+        (bytes32 okx,) = ZeroAccount(payable(acct)).orderKey();
+        assertEq(uint256(okx), 0, "order key cleared");
+        // 새 패스키로 같은 계정에 서명할 수 있고, 옛 패스키는 거부된다
+        skip(1 days);
+        PackedUserOperation memory op = buildOp(STORE_PK, batch(address(reg), abi.encodeCall(StoreRegistry.setActive, (storeId, false))), false);
+        sign(NEW_STORE_PK, op);
+        send(op);
+        assertTrue(!reg.isActive(storeId), "new passkey controls the store");
+        op = buildOp(STORE_PK, batch(address(reg), abi.encodeCall(StoreRegistry.setActive, (storeId, true))), false);
+        sign(STORE_PK, op);
+        expectFail(op, bytes("AA24 signature error"));
+    }
+
+    function test_setSigner_onlySelfAndValidKey() public {
+        storeRegister();
+        ZeroAccount a = ZeroAccount(payable(accountOf(STORE_PK)));
+        (bytes32 nx, bytes32 ny) = key(NEW_STORE_PK);
+        vm.expectRevert(ZeroAccount.NotSelf.selector);
+        a.setSigner(nx, ny);
+        vm.prank(address(a));
+        vm.expectRevert(ZeroAccount.BadOrderKey.selector);
+        a.setSigner(bytes32(uint256(1)), bytes32(uint256(1)));
+        vm.expectRevert(ZeroAccountFactory.NotAccount.selector);
+        factory.noteSigner(nx, ny);
+    }
+
+    function test_setSigner_customerWithRelationSponsored() public {
+        uint64 storeId = storeRegister();
+        run(CUSTOMER_PK, address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId))), true);
+        address cust = accountOf(CUSTOMER_PK);
+        (bytes32 nx, bytes32 ny) = key(0xC0FFEE2);
+        // 정산한 적이 없는 손님은 이 가게 금고로 패스키를 바꾸지 못한다
+        PackedUserOperation memory op = buildOp(CUSTOMER_PK, batch(cust, abi.encodeCall(ZeroAccount.setSigner, (nx, ny))), false);
+        sign(CUSTOMER_PK, op);
+        expectFail(op, notSponsored(10));
+        // 정산한 뒤에는 된다
+        run(STORE_PK, address(esc), abi.encodeCall(OrderEscrow.accept, (1, bytes32(0))), false);
+        run(STORE_PK, address(esc), abi.encodeCall(OrderEscrow.markReady, (1)), false);
+        skip(1 days);
+        run(STORE_PK, address(esc), abi.encodeCall(OrderEscrow.submitCode, (1, CODE)), false);
+        run(CUSTOMER_PK, cust, abi.encodeCall(ZeroAccount.setSigner, (nx, ny)), false);
+        assertTrue(factory.accountOf(nx, ny) == cust, "customer moved");
     }
 
     // ---------- 주문 처리 키(작업기록 3.62) ----------
@@ -537,11 +713,11 @@ contract AccountTest is Base {
     }
 
     function test_fundRejectsSelfCallOfForeignAccount() public {
-        // 가스 기금은 "계정 자신"만 더 허용한다. 다른 계정 주소를 대상으로 한 호출은 여전히 거부한다.
+        // 금고는 "계정 자신"만 더 허용한다. 다른 계정 주소를 대상으로 한 호출은 여전히 거부한다.
         storeRegister();
         PackedUserOperation memory op = buildOp(STORE_PK, batch(accountOf(CUSTOMER_PK), hex"12345678"), false);
         sign(STORE_PK, op);
-        expectFail(op, notSponsored(9));
+        expectFail(op, notSponsored(10));
     }
 
     // ---------- 독립 검토 뒤 보강(작업기록 3.62) ----------
@@ -607,14 +783,15 @@ contract AccountTest is Base {
         uint64 storeId = storeRegister();
         skip(1 days);
         setOrderKeyWithPasskey(ORDER_KEY_PK);
-        // 실행에서 되돌려질 작업(없는 주문)을 하루 상한(3회)까지 보낸다
+        // 실행에서 되돌려질 작업(접수 전 주문의 준비 완료)을 하루 상한(3회)까지 보낸다. 그 가게 주문이라 금고가 대납한다.
+        run(CUSTOMER_PK, address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId))), true);
         for (uint256 i; i < 3; ++i) {
-            runWithOrderKey(ORDER_KEY_PK, address(esc), abi.encodeCall(OrderEscrow.markReady, (uint64(999))));
+            runWithOrderKey(ORDER_KEY_PK, address(esc), abi.encodeCall(OrderEscrow.markReady, (uint64(1))));
         }
         (, uint32 okCount) = fund.orderKeyUse(accountOf(STORE_PK));
         assertEq(okCount, 3, "order key quota used");
         // 키 작업은 그날 더 대납되지 않는다
-        PackedUserOperation memory op = buildOrderKeyOp(batch(address(esc), abi.encodeCall(OrderEscrow.markReady, (uint64(999)))));
+        PackedUserOperation memory op = buildOrderKeyOp(batch(address(esc), abi.encodeCall(OrderEscrow.markReady, (uint64(1)))));
         signOrderKey(ORDER_KEY_PK, op);
         expectFail(op, bytes("AA32"));
         // 주인은 패스키로 키를 지울 수 있다(패스키 nonce 열·패스키 하루 횟수는 그대로)
@@ -626,8 +803,10 @@ contract AccountTest is Base {
 
     function test_constructorRejectsZeroTargets() public {
         vm.expectRevert(abi.encodeWithSelector(ZeroAccount.CallNotAllowed.selector, uint256(0)));
-        new ZeroAccount(ep, address(0), address(esc));
+        new ZeroAccount(ep, address(0), address(esc), address(fund));
         vm.expectRevert(abi.encodeWithSelector(ZeroAccount.CallNotAllowed.selector, uint256(0)));
-        new ZeroAccount(ep, address(reg), address(0));
+        new ZeroAccount(ep, address(reg), address(0), address(fund));
+        vm.expectRevert(abi.encodeWithSelector(ZeroAccount.CallNotAllowed.selector, uint256(0)));
+        new ZeroAccount(ep, address(reg), address(esc), address(0));
     }
 }

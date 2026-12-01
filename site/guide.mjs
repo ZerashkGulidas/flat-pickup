@@ -23,11 +23,42 @@ export function fill(template, vars) {
   return template.replace(/\{\{(\w+)(?::([가-힣]+))?\}\}/g, (m, k, p) => (k in vars ? `${vars[k]}${p ? josa(vars[k], p) : ''}` : m));
 }
 
-/** 지침 파일 두 개(Claude 스킬, 붙여 넣기용 글). 키는 out/ 아래 경로다. */
+/**
+ * 근처 가게 찾기 스크립트(작업기록 3.73). Claude 스킬에 함께 넣어, 명령을 실행할 수 있는 AI가 손님 기기·AI 실행 환경에서 돌린다.
+ * core/near.mjs(의존성 없음)에 정품 레지스트리와 실행 부분을 붙인다. 운영자가 없다: 체인을 직접 읽고 그 자리에서 거른다.
+ * vars.rpcs는 시험용(로컬 체인). 없으면 체인별 공개 RPC를 쓴다.
+ */
+export function nearScript(vars) {
+  const core = fs.readFileSync(path.join(HERE, '..', 'core', 'near.mjs'), 'utf8');
+  return `${core}
+// ---------- 실행(손님 지침 동봉판, ${vars.keyword}) ----------
+// node near.mjs 위도 경도 [반경km] [--json] [--rpc=https://다른-공개-RPC]
+// 정품 레지스트리: 체인 ID ${vars.chainId}, ${vars.registry}. 다른 레지스트리를 넣는 옵션은 두지 않는다.
+const REGISTRY = '${vars.registry}';
+const CHAIN_ID = ${Number(vars.chainId)};
+const RPCS = ${JSON.stringify(vars.rpcs || null)};
+{
+  const argv = process.argv.slice(2);
+  const [lat, lng, r] = argv.filter((a) => !a.startsWith('--')).map(Number);
+  const radiusKm = Number.isFinite(r) && r > 0 ? Math.min(r, 4) : 3;
+  const rpcArg = argv.find((a) => a.startsWith('--rpc='));
+  const rpcs = rpcArg ? rpcArg.slice(6).split(',') : RPCS || DEFAULT_RPCS[CHAIN_ID];
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    console.error('사용법: node near.mjs 위도 경도 [반경km(최대 4)] [--json]');
+    process.exit(2);
+  }
+  const list = await findNearby({ rpcs, registry: REGISTRY, lat, lng, radiusKm });
+  console.log(argv.includes('--json') ? JSON.stringify(list, null, 2) : formatNearby(list, { radiusKm }));
+}
+`;
+}
+
+/** 지침 파일(Claude 스킬과 동봉 스크립트, 붙여 넣기용 글). 키는 out/ 아래 경로다. */
 export function guideFiles(vars) {
   const t = (f) => fs.readFileSync(path.join(HERE, 'skill', f), 'utf8');
   return {
     [`skill/${vars.skillName}/SKILL.md`]: norm(fill(t('SKILL.template.md'), vars)),
+    [`skill/${vars.skillName}/near.mjs`]: norm(nearScript(vars)),
     'instructions.txt': norm(fill(t('instructions.template.txt'), vars)),
   };
 }

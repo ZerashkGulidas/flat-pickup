@@ -19,6 +19,10 @@ try {
   const cmp = parse(await client.callTool({ name: 'compare_channels', arguments: { lines: [{ itemId: 1, qty: 1 }], observation: obs } }));
   assert.equal(cmp.comparison.verdict, 'direct');
   assert.equal(cmp.comparison.diff, 2500);
+  // 다른 앱 가격은 가게 서버를 지나가므로, 그 계산에만 쓰고 버린다는 것을 도구 설명과 결과에 밝힌다(작업기록 3.68)
+  assert.match(cmp.observationHandling, /저장·기록하지 않았습니다\(폐기\)/);
+  const desc = (await client.listTools()).tools.find((t) => t.name === 'compare_channels').inputSchema.properties.observation.description;
+  assert.match(desc, /저장·기록하거나 다른 곳에 보내지 않고 버립니다\(폐기\)/);
   console.log('·', cmp.comparison.message);
   const bad = parse(await client.callTool({ name: 'compare_channels', arguments: { lines: [{ itemId: 1, qty: 1, optIds: [101] }], observation: obs } }));
   assert.equal(bad.comparison.verdict, 'mismatch');

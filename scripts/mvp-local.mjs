@@ -29,10 +29,26 @@ export const MVP_BOUNDS = {
   disputeWindowMin: 10 * 60, disputeWindowMax: 24 * 3600, cookFeeBpsMax: 3000, noShowFeeBpsMax: 5000, bondBpsMin: 1000, bondBpsMax: 10000,
   maxDaysAheadMax: 7, unfavorableDelay: 7 * 24 * 3600,
 };
-// 로컬 가스 기금 한도(예시값). Base 배포 값은 가스 가격을 보고 다시 정한다.
+// 로컬 가게 금고 한도(예시값). Base 배포 값은 가스 가격을 보고 다시 정한다.
 export const LOCAL_LIMITS = {
-  perAccountDaily: 20, dailyBudget: parseEther('1'), maxCostPerOp: parseEther('0.05'), maxFeePerGas: 50_000_000_000n, maxCalls: 6,
+  perAccountDaily: 20, storeDailyBudget: parseEther('1'), maxCostPerOp: parseEther('0.05'), maxFeePerGas: 50_000_000_000n, maxCalls: 6,
 };
+
+/**
+ * 프로토콜 계정·금고 배포(작업기록 3.69). 계정 구현은 금고 주소를, 금고는 팩토리와 계정 코드 해시를 안다.
+ * 그래서 금고 주소를 배포 계정의 다음 nonce로 미리 계산해 팩토리에 넘기고, 금고를 바로 다음에 배포한 뒤 주소가 맞는지 확인한다.
+ * deploy(라벨, 산출물, 인수)는 배포 계정으로 하나씩 배포하고 주소를 돌려준다.
+ */
+export async function deployAccountAndVault({ pub, deployer, deploy, art, entryPoint, registry, escrow, limits }) {
+  const { getContractAddress } = await import('viem');
+  const nonce = await pub.getTransactionCount({ address: deployer, blockTag: 'pending' });
+  const predicted = getContractAddress({ from: deployer, nonce: BigInt(nonce + 1) });
+  const factory = await deploy('ZeroAccountFactory', art.ZeroAccountFactory, [entryPoint, registry, escrow, predicted]);
+  const codeHash = await pub.readContract({ address: factory, abi: art.ZeroAccountFactory.abi, functionName: 'cloneCodeHash' });
+  const vault = await deploy('StoreVault', art.StoreVault, [entryPoint, factory, codeHash, registry, escrow, limits]);
+  if (vault.toLowerCase() !== predicted.toLowerCase()) throw new Error(`금고 주소가 계산과 다릅니다(${vault} ≠ ${predicted}). 배포 계정으로 다른 거래를 동시에 보내지 마세요`);
+  return { factory, vault };
+}
 
 function forgeArtifact(file, name) {
   const p = path.join(ROOT, 'contracts', 'out', file, `${name}.json`);
@@ -45,7 +61,7 @@ export function loadMvpArtifacts() {
     StoreRegistry: forgeArtifact('StoreRegistry.sol', 'StoreRegistry'),
     OrderEscrow: forgeArtifact('OrderEscrow.sol', 'OrderEscrow'),
     ZeroAccountFactory: forgeArtifact('ZeroAccountFactory.sol', 'ZeroAccountFactory'),
-    GasFund: forgeArtifact('GasFund.sol', 'GasFund'),
+    StoreVault: forgeArtifact('StoreVault.sol', 'StoreVault'),
   };
 }
 
@@ -109,7 +125,7 @@ export async function startLocal({ rpcPort = 8645, bundlerPort = 4337, quiet = f
   const pub = createPublicClient({ chain: foundry, transport: http(rpc) });
   await waitFor(() => pub.getChainId(), '로컬 체인');
 
-  say('EntryPoint·프로토콜 컨트랙트·가스 기금 배포…');
+  say('EntryPoint·프로토콜 컨트랙트·가게 금고 배포…');
   const dep = createWalletClient({ account: privateKeyToAccount(DEPLOYER), chain: foundry, transport: http(rpc) });
   const deploy = async (a, args) => {
     const hash = await dep.deployContract({ abi: a.abi, bytecode: a.bytecode, args });
@@ -122,13 +138,11 @@ export async function startLocal({ rpcPort = 8645, bundlerPort = 4337, quiet = f
     token: '0x0000000000000000000000000000000000000000', execDeposit: 0n, perOrderCap: 0n, balanceCap: 0n,
     newOrderDeadline: newOrderDeadline ?? now + 365n * 86400n, newStoreK: 0, newStoreOrderCap: 0n, newStoreMaxOpen: 0,
   }]);
-  const factory = await deploy(art.ZeroAccountFactory, [ENTRY_POINT, registry, escrow]);
-  const codeHash = await pub.readContract({ address: factory, abi: art.ZeroAccountFactory.abi, functionName: 'cloneCodeHash' });
-  const gasFund = await deploy(art.GasFund, [ENTRY_POINT, factory, codeHash, registry, escrow, LOCAL_LIMITS]);
-  const gf = { address: gasFund, abi: art.GasFund.abi };
-  let h = await dep.writeContract({ ...gf, functionName: 'fund', value: parseEther('5') });
-  await pub.waitForTransactionReceipt({ hash: h });
-  h = await dep.writeContract({ ...gf, functionName: 'addStake', args: [86400], value: parseEther('1') });
+  const { factory, vault: gasFund } = await deployAccountAndVault({
+    pub, deployer: dep.account.address, deploy: (_l, a, args) => deploy(a, args), art, entryPoint: ENTRY_POINT, registry, escrow, limits: LOCAL_LIMITS,
+  });
+  // 금고 스테이크(영구 잠금). 금고 잔액은 가게마다 등록 때 넣는다(공용 충전 없음).
+  const h = await dep.writeContract({ address: gasFund, abi: art.StoreVault.abi, functionName: 'addStake', args: [86400], value: parseEther('1') });
   await pub.waitForTransactionReceipt({ hash: h });
 
   say('번들러(alto) 시작…');

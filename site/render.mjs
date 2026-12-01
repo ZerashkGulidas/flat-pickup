@@ -104,7 +104,8 @@ function pageVersionDd(store) {
 // 가게가 끌 수 있다(미러 설정 mirror.json의 hideDocsLink, 2026-11-30 사용자 결정, 작업기록 3.57). 링크를 낼지는 가게가 정한다.
 function docsLink(brand, config = {}) {
   if (config.hideDocsLink || !/^https:\/\//.test(brand.docsUrl || '')) return '';
-  return `<p><a href="${esc(brand.docsUrl)}">${esc(brand.name)}${josa(brand.name, '란')}? 가게 사장님이라면 수수료 0%로 직접 등록하는 방법</a></p>\n`;
+  // nofollow(2026-12-01 사용자 결정, 작업기록 3.72): 사장이 사람으로서 따라가는 길은 두고, 검색 순위를 끌어올리는 홍보처럼 보이지 않게 한다.
+  return `<p><a href="${esc(brand.docsUrl)}" rel="nofollow">${esc(brand.name)}${josa(brand.name, '란')}? 가게 사장님이라면 수수료 0%로 직접 등록하는 방법</a></p>\n`;
 }
 
 export function renderBody(brand, config, store) {
@@ -153,7 +154,7 @@ export function renderBody(brand, config, store) {
     ? `\n<dt>보안 칸</dt><dd>주문 페이지 주소, 결제 링크, 전화, 공식 프로필은 체인 레지스트리의 보안 칸(linksOf)에서 읽었다. 가게가 바꾸면 7일 뒤 적용된다. 이 주소가 가게가 보안 칸에 적은 주문 페이지 주소인가: ${store.declared === null ? '보안 칸 없음' : store.declared ? '예' : '아니오'}. 바뀔 예정인 칸: ${pend ? `${esc(pend.changed.join(', ') || '있음')}(${esc(showTime(pend.at))} 적용 예정)` : '없음'}.</dd>`
     : '';
   const links = store.links
-    ? `\n<dt>글 판과 MCP</dt><dd>같은 내용의 글 판: <a href="${esc(store.links.agentTxt)}">${esc(store.links.agentTxt)}</a>. 원격 MCP 주소(Streamable HTTP): <code>${esc(store.links.mcp)}</code></dd>`
+    ? `\n<dt>글 판과 MCP</dt><dd>같은 내용의 글 판: <a href="${esc(store.links.agentTxt)}">${esc(store.links.agentTxt)}</a>. 원격 MCP 주소(Streamable HTTP): <code>${esc(store.links.mcp)}</code>. MCP 비교 도구에 넘긴 다른 앱 가격은 이 가게 서버를 지나가며, 그 응답의 비교 계산에만 쓰이고 저장·기록되지 않고 버려진다.</dd>`
     : '';
 
   return `
@@ -216,6 +217,8 @@ export function jsonLd(brand, config, store) {
     url: base + storePath(store),
     description: store.test ? `${brand.keyword} 노출 시험용 가상 가게(실제로 영업하지 않음)` : `${m.seller.name} 포장 직주문(${brand.keyword})`,
     address: { '@type': 'PostalAddress', streetAddress: m.seller.addr },
+    // 가게가 등록 때 적은 좌표(작업기록 3.73). 검색엔진의 지역 검색에도 쓰인다.
+    ...(Number.isFinite(m.seller.geo?.lat) && Number.isFinite(m.seller.geo?.lng) ? { geo: { '@type': 'GeoCoordinates', latitude: m.seller.geo.lat, longitude: m.seller.geo.lng } } : {}),
     ...(m.cuisine ? { servesCuisine: m.cuisine } : {}), // 메뉴 본문의 cuisine(선택, 명세 2.2)
     hasMenu: {
       '@type': 'Menu',

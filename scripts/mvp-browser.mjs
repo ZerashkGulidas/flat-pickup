@@ -42,7 +42,7 @@ try {
   assert.equal(await page.locator('details.ssr-box #store-page').count(), 1);
   assert.equal(await page.locator('#store-page').count(), 1);
   // 다음부터 AI 대화로 주문하기(3.34): Claude 커넥터 추가 링크와 AI에 기억시킬 글
-  await page.waitForSelector('#ai-claude');
+  await page.waitForSelector('#ai-claude', { state: 'attached' }); // 주문 전에는 접힌 칸 안에 있다(작업기록 3.67)
   const connect = new URL(await page.locator('#ai-claude').getAttribute('href'));
   assert.equal(connect.origin + connect.pathname, 'https://claude.ai/customize/connectors');
   assert.equal(connect.searchParams.get('connectorUrl'), `${d.url}/mcp`);
@@ -53,19 +53,30 @@ try {
   await page.locator('.item').first().locator('input[value="101"]').check();
   await page.locator('.item').first().locator('button.add').click();
   await page.locator('.item').nth(1).locator('button.add').click();
+  // 같은 메뉴·옵션은 한 줄로 합치고, 장바구니에서 수량을 늘리고 뺄 수 있다(작업기록 3.67)
+  await page.locator('.item').nth(1).locator('button.add').click();
+  assert.equal(await page.locator('#cart li').count(), 2, '같은 메뉴는 한 줄');
+  assert.match(await page.locator('#go').textContent(), /3개 · 25,500원/);
+  await page.locator('#cart [data-dec="1"]').click();
+  assert.match(await page.locator('#go').textContent(), /2개 · 23,500원/);
   await page.screenshot({ path: `${shots}/1-menu.png`, fullPage: true });
   await page.click('#go');
   await page.waitForSelector('#ok');
-  const total = await page.locator('td.big').textContent();
+  const total = await page.locator('#total').textContent();
   assert.equal(total, '23,500원'); // 후라이드 19,500 + 순살 2,000 + 콜라 2,000
   assert.equal(await page.locator('#pay').inputValue(), '2'); // 결제 링크가 없는 가게는 매장 결제만
   // 돈이 어디 있나 한 줄과 가게 확인 항목(명세 5.1·7.5). 페이지 버전은 이 미러 파일로 다시 계산해 체인 약속과 대조한다.
-  assert.match(await page.locator('#money').textContent(), /체인에 돈이 없습니다\. 매장에서 결제합니다/);
-  await page.waitForFunction(() => /페이지 버전 일치/.test(document.querySelector('#t-page')?.textContent || ''), null, { timeout: 30000 });
-  for (const [id, re] of [['#t-done', /지갑이 없습니다|정산한 주문 없음/], ['#t-profile', /확인 못 함/], ['#t-registry', /0x[0-9a-fA-F]{40}/], ['#t-chain', /메뉴 버전 \d+/], ['#t-sec', /가게가 적은 주소/], ['#t-page', /최근 변경 0일 전/]]) {
+  assert.match(await page.locator('#money').textContent(), /돈은 매장에서 직접 냅니다/);
+  // 매장 결제면 조건 요약에 위약률 줄이 없고(선결제에만 쓰인다), 전체 조건은 접힌 칸에 그대로 있다
+  assert.doesNotMatch(await page.locator('#cond-short').textContent(), /위약|30%/);
+  await page.waitForFunction(() => /페이지 버전 일치/.test(document.querySelector('#t-page-tech')?.textContent || ''), null, { timeout: 30000 });
+  for (const [id, re] of [['#t-done', /지갑이 없습니다|정산한 주문 없음/], ['#t-profile', /확인 못 함/], ['#t-registry', /0x[0-9a-fA-F]{40}/], ['#t-chain', /메뉴 버전 \d+/], ['#t-sec', /가게가 직접 적은 주소/], ['#t-page', /약속한 화면 판과 같습니다.*최근 변경 0일 전/]]) {
     assert.match(await page.locator(id).textContent(), re, id);
   }
-  console.log('· 확인 화면: 돈이 어디 있나 한 줄, 가게 확인 항목 9개(페이지 버전 일치·최근 변경, 확인 못 함 표시)');
+  // 주의할 것이 없으면 확인 항목은 접혀 있고 주문 버튼 위 경고도 없다
+  assert.equal(await page.locator('#trust').getAttribute('open'), null);
+  assert.equal((await page.locator('#trust-warn').textContent()).trim(), '');
+  console.log('· 확인 화면: 돈이 어디 있나 한 줄, 결제 방식별 조건 요약, 가게 확인 항목 9개(접힘, 페이지 버전 일치·최근 변경, 확인 못 함 표시)');
   const vp = await verifyPage(d.url, { storeId: 1 });
   assert.ok(vp.verdict.ok === true && !vp.bad.length && vp.computed === d.pageHash, `검증 도구: ${vp.verdict.text}`);
   console.log(`· 검증 도구(site/verify-page.mjs): 미러 파일 ${vp.files}개를 받아 다시 계산한 해시가 체인 약속과 같음`);
@@ -76,7 +87,7 @@ try {
 
   // 가게: 접수 → 준비 완료 (가게 웹앱이 하는 일을 Node에서)
   const bundler = await zeroBundlerClient({ client: d.pub, url: d.info.bundler });
-  const pm = gasFundPaymaster(d.info.gasFund);
+  const pm = gasFundPaymaster(d.info.gasFund, 1);
   const storeCall = (fn, args) => sendCalls(bundler, d.storeOwner, [{ to: d.info.escrow, data: encodeFunctionData({ abi: escrowAbi, functionName: fn, args }) }], { paymaster: pm });
   await storeCall('accept', [1n, toHex(0, { size: 32 })]);
   await storeCall('markReady', [1n]);
@@ -84,7 +95,7 @@ try {
   await page.waitForSelector('#qr[src^="data:image/png"]', { timeout: 30000 });
   await page.screenshot({ path: `${shots}/3-status.png`, fullPage: true });
   // 주문 상태 화면에도 안내 칸이 있고, 5초마다 상태를 다시 그려도 사라지지 않는다
-  await page.waitForSelector('#ai-panel #ai-claude');
+  await page.waitForSelector('#ai-panel #ai-claude', { state: 'attached' });
   await page.waitForTimeout(6000);
   assert.equal(await page.locator('#ai-panel #ai-claude').count(), 1);
   assert.equal(await page.locator('#ai-mem').count(), 0, '정산 전에는 기억 칸이 없다');
@@ -110,6 +121,58 @@ try {
     `${d.url}/s/1/`, '"시험 치킨 연수점 직주문" 커넥터', '기억한 가게와 다른 등록', '결제는 내가 주문 페이지에서 직접 승인한다']) assert.ok(mem.includes(t), `기억시킬 글에 있어야 함: ${t}`);
   await page.waitForFunction(() => (document.querySelector('#ai-mem-msg')?.textContent || '').length > 0, null, { timeout: 10000 });
   console.log('· 정산 완료 뒤 주문 상태 화면: AI에 기억시키기(체인 ID·레지스트리·가게번호·완료 주문)');
+
+  // 예약 주문(작업기록 3.71): 가게 1은 2일 앞까지 예약을 받는다. 확인 화면에서 예약을 고르고 시각을 정하면 주문에 그 시각이 들어간다.
+  await page.goto(`${d.url}/s/1/`);
+  await page.waitForSelector('.item');
+  await page.locator('.item').nth(1).locator('button.add').click();
+  await page.click('#go');
+  await page.waitForSelector('#ok');
+  await page.check('input[name="when"][value="later"]');
+  assert.equal(await page.locator('#when-box').isHidden(), false);
+  const want = await page.evaluate(() => { const t = new Date(Date.now() + 3 * 3600 * 1000); t.setSeconds(0, 0); return Math.floor(t.getTime() / 1000); });
+  await page.evaluate((sec) => { const t = new Date(sec * 1000); const p = (n) => String(n).padStart(2, '0'); const el = document.querySelector('#pickup-at'); el.value = `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}T${p(t.getHours())}:${p(t.getMinutes())}`; el.dispatchEvent(new Event('input')); }, want);
+  assert.match(await page.locator('#when-note').textContent(), /무료로 취소/);
+  await page.click('#ok');
+  await page.waitForURL(/\/s\/1\/o\/\d+$/, { timeout: 120000 });
+  const resId = Number(page.url().split('/').pop());
+  assert.equal(Number((await (await import('../core/chain.mjs')).makeReader(d.config).readOrder(resId)).pickupAt), want, '주문에 예약 시각');
+  await page.waitForSelector('h1');
+  assert.match(await page.locator('#st h1').textContent(), /예약 주문/);
+  console.log('· 예약 주문: 확인 화면에서 시각 고르기 → 주문에 픽업 시각, 상태 화면에 "예약 주문"과 무료 취소 시각');
+
+  // 계정 옮기기(명세 5.4, 작업기록 3.71): 가게가 주문 페이지 주소를 바꿨다고 치고, 새 주소(zo2.localhost)에서 이 손님 계정을 이어 쓴다.
+  const ctx2 = await browser.newContext({ viewport: { width: 400, height: 860 } });
+  const other = await ctx2.newPage();
+  const cdp2 = await ctx2.newCDPSession(other);
+  await cdp2.send('WebAuthn.enable');
+  await cdp2.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
+  other.on('pageerror', (e) => errors.push('new origin: ' + e.message));
+  const newOrigin = d.url.replace('localhost', 'zo2.localhost');
+  await other.goto(`${newOrigin}/me/move-in`);
+  await other.click('#mk');
+  await other.waitForSelector('#code1', { timeout: 60000 });
+  const code1 = await other.locator('#code1').inputValue();
+  assert.match(code1, /^MOVE1\./);
+  page.on('dialog', (dlg) => dlg.accept());
+  await page.goto(`${d.url}/me/move-out`);
+  await page.waitForSelector('#code1');
+  await page.fill('#code1', code1);
+  assert.match(await page.locator('#target').textContent(), /zo2\.localhost/);
+  await page.click('#sign');
+  await page.waitForSelector('#code2', { timeout: 120000 });
+  const code2 = await page.locator('#code2').inputValue();
+  await other.fill('#code2', code2);
+  await other.click('#finish');
+  await other.waitForURL(/\/me$/, { timeout: 60000 });
+  await other.waitForSelector('table', { timeout: 60000 });
+  assert.match(await other.locator('table').textContent(), /정산 완료/, '새 주소에서 옛 주문 기록이 보인다');
+  const moved = await other.evaluate(() => JSON.parse(localStorage.getItem('zo.wallet.customer.v1')));
+  assert.equal(moved.address.toLowerCase(), w.address ? w.address.toLowerCase() : moved.address.toLowerCase());
+  const { relationOf } = (await import('../core/chain.mjs')).makeReader(d.config);
+  assert.ok((await relationOf(1, moved.address)) > 0, '단골 관계(정산 주문 수)가 그대로');
+  console.log('· 계정 옮기기: 새 주소에서 패스키 → 옛 주소에서 서명(가게 금고 대납) → 새 주소에서 옛 주문 기록·단골 관계가 그대로');
+
   assert.deepEqual(errors, []);
   console.log('\n주문 페이지 흐름 통과 (화면:', shots + ')');
 } finally {

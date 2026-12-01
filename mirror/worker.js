@@ -5,7 +5,7 @@
 // - GET  /s/(번호)/agent.txt    : 에이전트가 읽는 가게 글 판
 // - POST /mcp                   : 원격 MCP(Claude·제미나이 커넥터 주소). 대화 안 카드(/card.html)를 MCP 자원으로 낸다
 // - POST /notify                : 새 주문 웹 푸시(작업기록 3.62). 손님 주문 페이지가 주문 번호를 알리면 체인에서 확인하고 가게가 적은 받을 곳으로 보낸다
-// - /s/*, /me, /store*          : 주문 페이지·가게 웹앱(한 페이지 앱)으로 보냄
+// - /s/*, /me, /me/*, /store*   : 주문 페이지·가게 웹앱(한 페이지 앱)으로 보냄
 // 이 미러는 mirror.json의 stores(없으면 storeId)에 적은 가게만 다룬다(명세 7.2 가게별 미러). 둘 다 없으면 체인에서 "이 미러 주소를
 // 처음 적은 가게"(StoreRegistry.storeByMirror)를 찾는다(작업기록 3.62). 다른 가게번호는 /s 경로든 /mcp든 404·오류다.
 // 체인은 /mirror.json의 공개 RPC로 읽는다. 이름(검색 고유어)은 /brand.json에서 읽는다(명세 7.6, 빌드가 고른 이름 묶음을 복사).
@@ -14,7 +14,7 @@ import { makeReader } from '../core/chain.mjs';
 import { makeMcpHandler, agentText, conditionsText } from '../core/agent.mjs';
 import { conditionNotes, paymentChoices, servesStore, declaredMirror, resolveMirrorStores, withMirrorStores } from '../core/order.mjs';
 import { renderStoreAppPage, storeSitemap } from '../site/render.mjs';
-import { alertPending, pushNewOrder } from '../core/alert.mjs';
+import { alertPending, pushNewOrder, pushVaultLow, VAULT_LOW_WEI } from '../core/alert.mjs';
 
 const CORS = { 'access-control-allow-origin': '*', 'access-control-allow-headers': 'content-type, mcp-protocol-version, mcp-session-id', 'access-control-allow-methods': 'POST, OPTIONS' };
 const RENDER_HEADER = 'x-mirror-render';
@@ -135,7 +135,16 @@ async function notifyRoute(request, env, exec) {
   try { if (cache && await cache.match(key)) { pushedHere.add(key); return new Response(null, { status: 204 }); } } catch {}
   pushedHere.add(key);
   try { if (cache) await cache.put(key, new Response('1', { headers: { 'cache-control': 'public, max-age=86400' } })); } catch {}
-  const p = c.reader.pushTargets(Number(o.storeId)).then((t) => pushNewOrder(t, orderId, c.origin, c.brand)).catch(() => {});
+  const p = c.reader.pushTargets(Number(o.storeId)).then(async (t) => {
+    await pushNewOrder(t, orderId, c.origin, c.brand);
+    // 가게 금고가 적으면 하루 한 번 알린다(작업기록 3.69). 비면 손님이 주문할 수 없다.
+    const v = await c.reader.vaultOf(Number(o.storeId));
+    if (v == null || v >= VAULT_LOW_WEI) return;
+    const day = Math.floor(Date.now() / 86400000);
+    const vk = `${c.origin}/__zo/vault/${Number(o.storeId)}/${day}`;
+    try { if (cache && await cache.match(vk)) return; if (cache) await cache.put(vk, new Response('1', { headers: { 'cache-control': 'public, max-age=86400' } })); } catch {}
+    await pushVaultLow(t, c.origin);
+  }).catch(() => {});
   if (exec?.waitUntil) exec.waitUntil(p); else await p;
   return new Response(null, { status: 202 });
 }
@@ -169,6 +178,7 @@ export default {
       if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: { allow: 'POST' } });
       return notifyRoute(request, env, exec);
     }
+    // 원격 MCP. 비교 도구가 받는 다른 앱 가격(손님 관측값)은 응답 계산에만 쓰고 버린다. 요청 본문을 기록하지 않는다(작업기록 3.68).
     if (url.pathname === '/mcp') {
       if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
       if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: { allow: 'POST', ...CORS } });
@@ -187,7 +197,7 @@ export default {
     // 껍데기는 /와 /store로 받는다. Pages는 /index.html·/store.html을 확장자 없는 주소로 돌려보낸다(2차).
     const sp = url.pathname.match(/^\/s\/(\d+)\//);
     if (sp && !servesStore((await ctx(request, env)).config, Number(sp[1]))) return notServed();
-    if (/^\/(s\/|me$)/.test(url.pathname)) return env.ASSETS.fetch(new URL('/', url));
+    if (/^\/(s\/|me$|me\/)/.test(url.pathname)) return env.ASSETS.fetch(new URL('/', url));
     if (/^\/store(\/|$)/.test(url.pathname)) return env.ASSETS.fetch(new URL('/store', url));
     return res;
   },

@@ -9,7 +9,7 @@ const out = {
   registryAbi: pick('StoreRegistry.sol', 'StoreRegistry'),
   escrowAbi: pick('OrderEscrow.sol', 'OrderEscrow'),
   factoryAbi: pick('ZeroAccountFactory.sol', 'ZeroAccountFactory'),
-  gasFundAbi: pick('GasFund.sol', 'GasFund'),
+  vaultAbi: pick('StoreVault.sol', 'StoreVault'),
 };
 const js = '// 자동 생성(scripts/gen-abi.mjs). 손으로 고치지 않는다.\n' +
   Object.entries(out).map(([k, v]) => `export const ${k} = ${JSON.stringify(v)};`).join('\n') + '\n';

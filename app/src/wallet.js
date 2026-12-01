@@ -9,7 +9,7 @@ import { createWebAuthnCredential, toWebAuthnAccount } from 'viem/account-abstra
 import { keccak256, concat, toHex, bytesToHex, encodeFunctionData } from 'viem';
 import { p256 } from '@noble/curves/p256';
 import { sha256 } from '@noble/hashes/sha256';
-import { toZeroAccount, sendCalls, gasFundPaymaster, zeroBundlerClient, splitPublicKey } from '../../core/account.mjs';
+import { toZeroAccount, sendCalls, sendCallsWithDeposit, gasFundPaymaster, zeroBundlerClient, splitPublicKey } from '../../core/account.mjs';
 import { factoryAbi } from '../../core/abi.mjs';
 
 const enc = new TextEncoder();
@@ -77,7 +77,7 @@ export function walletStore(role, { rpName = location.hostname } = {}) {
       const [qx, qy] = splitPublicKey(publicKey);
       const addr = await readFactoryAddress(qx, qy);
       if (await hasCode(addr)) {
-        const w = { id: cred.id, publicKey, root: root ?? bytesToHex(rand(32)), rootSource: root ? 'prf' : 'local' };
+        const w = { id: cred.id, publicKey, root: root ?? bytesToHex(rand(32)), rootSource: root ? 'prf' : 'local', address: addr };
         save(w);
         return w;
       }
@@ -87,7 +87,10 @@ export function walletStore(role, { rpName = location.hostname } = {}) {
 
   function forget() { localStorage.removeItem(key); }
 
-  return { load, create, recover, forget };
+  /** 지갑 기록을 고친다(계정 옮기기: 옮겨 온 계정 주소와 옛 씨앗을 넣는다, 작업기록 3.71). */
+  function update(patch) { const w = { ...load(), ...patch }; save(w); return w; }
+
+  return { load, create, recover, forget, update };
 }
 
 /** 패스키를 만들 때 받은 PRF 값(지원하는 기기만). viem의 createWebAuthnCredential 결과(raw)에서 읽는다. */
@@ -107,46 +110,59 @@ function concatBytes(a, b) {
 
 /**
  * 지갑 기록으로 스마트 계정과 보내기 함수를 만든다. 번들러는 설정의 목록을 차례로 시도한다.
+ * 가스는 가게 금고가 낸다(작업기록 3.69). send·sendOrder에는 어느 가게 금고가 낼지 가게번호(storeId)를 준다.
+ * 가게 등록·금고 채우기는 sendWithDeposit으로 계정이 자기 ETH로 내고 남는 돈을 금고에 넣는다.
  * orderSigner(선택, 가게): 주문 처리 키 서명자(app/src/orderkey.js). sendOrder는 이 키로 접수·준비 완료·코드 확인을 보내고(인증 없음),
  * 키가 없으면 패스키로 보낸다.
  */
-export async function connect(config, reader, w, { orderSigner } = {}) {
+export async function connect(config, reader, w, { orderSigner, storeId: defaultStore } = {}) {
   const owner = toWebAuthnAccount({ credential: { id: w.id, publicKey: w.publicKey }, rpId: location.hostname });
-  const account = await toZeroAccount({ client: reader.pub, owner, factory: config.factory, entryPointAddress: config.entryPoint });
-  const paymaster = gasFundPaymaster(config.gasFund);
-  async function sendWith(acct, calls) {
+  const base = { client: reader.pub, owner, factory: config.factory, entryPointAddress: config.entryPoint, address: w.address };
+  const account = await toZeroAccount(base);
+  async function viaBundlers(fn) {
     let lastErr;
     for (const url of config.bundlers) {
       try {
         const bundler = await zeroBundlerClient({ client: reader.pub, url });
-        const { receipt } = await sendCalls(bundler, acct, calls, { paymaster });
-        if (!receipt.success) throw new Error('체인에서 실행이 실패했습니다');
-        return receipt;
+        const r = await fn(bundler);
+        if (!r.receipt.success) throw new Error('체인에서 실행이 실패했습니다');
+        return r;
       } catch (e) {
         lastErr = e;
         if (/NotAllowedError|AbortError|Failed to request credential/.test(String(e?.cause ?? e))) throw new Error('패스키 인증이 취소됐습니다');
+        if (/모자랍니다/.test(String(e?.message))) throw e;
       }
     }
     throw friendly(lastErr);
   }
+  const sendWith = async (acct, calls, storeId = defaultStore) =>
+    (await viaBundlers((b) => sendCalls(b, acct, calls, { paymaster: gasFundPaymaster(config.gasFund, storeId) }))).receipt;
   let orderAccount = null;
   const api = {
     account, address: account.address,
-    send: (calls) => sendWith(account, calls),
+    send: (calls, { storeId } = {}) => sendWith(account, calls, storeId ?? defaultStore),
+    /** 계정이 자기 ETH로 가스를 내고 남는 돈을 금고에 넣는다. callsFor(금액) → 호출 묶음. 돌려주는 값: { receipt, deposited } */
+    async sendWithDeposit(callsFor) {
+      const available = await reader.pub.getBalance({ address: account.address });
+      return viaBundlers((b) => sendCallsWithDeposit(b, account, callsFor, available));
+    },
     /** 주문 처리 키를 쓰는지 */
     get usesOrderKey() { return Boolean(orderAccount); },
     async setOrderSigner(signer) {
-      orderAccount = signer ? await toZeroAccount({ client: reader.pub, owner, factory: config.factory, entryPointAddress: config.entryPoint, orderSigner: signer }) : null;
+      orderAccount = signer ? await toZeroAccount({ ...base, orderSigner: signer }) : null;
     },
     /** 접수·준비 완료·코드 확인: 주문 처리 키가 있으면 그 키로(인증 없음), 없으면 패스키로. */
-    sendOrder: (calls) => sendWith(orderAccount || account, calls),
+    sendOrder: (calls, { storeId } = {}) => sendWith(orderAccount || account, calls, storeId ?? defaultStore),
   };
   if (orderSigner) await api.setOrderSigner(orderSigner);
   return api;
 }
 
-export const readFactoryAddressWith = (reader, config) => (qx, qy) =>
-  reader.pub.readContract({ address: config.factory, abi: factoryAbi, functionName: 'getAddress', args: [qx, qy] });
+/** 패스키 공개키로 계정 주소를 찾는다. 패스키를 바꿔 옮겨 온 계정은 팩토리의 accountOf가 알려 준다(작업기록 3.71). 옛 팩토리는 getAddress뿐이다. */
+export const readFactoryAddressWith = (reader, config) => async (qx, qy) => {
+  try { return await reader.pub.readContract({ address: config.factory, abi: factoryAbi, functionName: 'accountOf', args: [qx, qy] }); }
+  catch { return reader.pub.readContract({ address: config.factory, abi: factoryAbi, functionName: 'getAddress', args: [qx, qy] }); }
+};
 
 /** 배달 코드: keccak256(root, 주문 순번). 순번은 이 계정이 낸 주문 목록에서의 위치다. */
 export function deliveryCode(root, index) {
@@ -155,8 +171,10 @@ export function deliveryCode(root, index) {
 
 function friendly(e) {
   const m = String(e?.shortMessage || e?.message || e);
-  if (/AA32/.test(m)) return new Error('가스 기금의 오늘 한도가 찼습니다. 내일 다시 시도하거나 매장에 직접 주문하세요.');
-  if (/AA33|NotSponsored/.test(m)) return new Error('가스 기금이 이 작업을 대신 내지 않습니다.');
+  if (/AA32/.test(m)) return new Error('이 가게 금고의 오늘 대납 한도가 찼습니다. 내일 다시 시도하거나 매장에 직접 주문하세요.');
+  if (/AA31/.test(m)) return new Error('가게 금고가 비었습니다. 가게가 금고를 채우기 전까지는 주문할 수 없습니다. 매장에 알려 주세요.');
+  if (/AA21/.test(m)) return new Error('가게 계정의 ETH가 모자랍니다. 주소로 ETH를 더 보내 주세요.');
+  if (/AA33|NotSponsored/.test(m)) return new Error('가게 금고가 이 작업을 대신 내지 않습니다(금고가 비었거나 이 가게에 대한 작업이 아닙니다).');
   if (/StaleMenu/.test(m)) return new Error('그 사이 메뉴나 가격이 바뀌었습니다. 화면을 새로 고쳐 다시 확인하세요.');
   if (/OrdersClosed/.test(m)) return new Error('이 배포는 새 주문을 더 받지 않습니다.');
   if (/StoreInactive/.test(m)) return new Error('가게가 지금 주문을 받지 않습니다.');

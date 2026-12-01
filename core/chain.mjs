@@ -1,5 +1,5 @@
 // 체인 읽기. 브라우저·Node·Workers 공용. 서버 없이 공개 RPC 여러 곳을 차례로 쓴다(명세 5.1, 상세본 7.2).
-// 설정(config)은 미러의 /mirror.json에 있다: { chainId, rpcs[], bundlers[], registry, escrow, factory, gasFund, entryPoint }
+// 설정(config)은 미러의 /mirror.json에 있다: { chainId, rpcs[], bundlers[], registry, escrow, factory, gasFund(가게 금고 페이마스터), entryPoint }
 import { createPublicClient, http, fallback, defineChain, hexToBytes, decodeEventLog } from 'viem';
 import { base, baseSepolia, foundry } from 'viem/chains';
 import { registryAbi, escrowAbi } from './abi.mjs';
@@ -8,6 +8,7 @@ import { parsePushTarget } from './webpush.mjs';
 
 const KNOWN = { [base.id]: base, [baseSepolia.id]: baseSepolia, [foundry.id]: foundry };
 const ACCOUNT_ABI = [{ type: 'function', name: 'orderKey', stateMutability: 'view', inputs: [], outputs: [{ type: 'bytes32' }, { type: 'bytes32' }] }];
+const VAULT_ABI = [{ type: 'function', name: 'vaultOf', stateMutability: 'view', inputs: [{ type: 'uint64' }], outputs: [{ type: 'uint256' }] }];
 
 export function chainOf(config) {
   return KNOWN[config.chainId] ?? defineChain({
@@ -28,8 +29,10 @@ export function makeReader(config, { batch = false } = {}) {
 
   async function readStore(storeId) {
     const id = BigInt(storeId);
-    const [[owner, menuVersion, region, active, encPubKey, params], body, [linksNow, linksNext, linksAt], [, encNext, encAt], [phNow, phNext, phAt, phSince]] = await Promise.all([
+    const [[owner, menuVersion, region, active, encPubKey, params], body, [linksNow, linksNext, linksAt], [, encNext, encAt], [phNow, phNext, phAt, phSince], pushRmAt] = await Promise.all([
       read(reg, 'getStore', [id]), read(reg, 'menuBody', [id]), read(reg, 'linksOf', [id]), read(reg, 'encKeyOf', [id]), read(reg, 'pageHashOf', [id]),
+      // 받을 곳 빼기 예정(작업기록 3.72). 옛 레지스트리에는 없어 0으로 본다.
+      read(reg, 'pushRemovalPendingAt', [id]).catch(() => 0n),
     ]);
     // 주문 페이지 빌드 해시(명세 2.7·8.2): 가게가 체인에 약속한 값. 0이면 약속하지 않았다.
     const ZERO = /^0x0{64}$/;
@@ -42,11 +45,12 @@ export function makeReader(config, { batch = false } = {}) {
     const now = json(linksNow);
     const next = Number(linksAt) ? json(linksNext) : null;
     // 암호화 키·주문 페이지 버전 변경 대기도 같은 "변경 예정"으로 보인다(작업기록 3.45·3.52). pendingAt은 가장 이른 적용 시각이다.
-    const at = [Number(linksAt), Number(encAt), pageHash.pendingAt].filter(Boolean);
+    const at = [Number(linksAt), Number(encAt), pageHash.pendingAt, Number(pushRmAt)].filter(Boolean);
     const security = {
       active: now, pending: next, linksAt: Number(linksAt), encKeyAt: Number(encAt), pendingEncKey: Number(encAt) ? encNext : null,
+      pushRemovalAt: Number(pushRmAt),
       pendingAt: at.length ? Math.min(...at) : 0,
-      changed: [...changedLinkNames(now, next), ...(Number(encAt) ? ['주문 암호화 키'] : []), ...(pageHash.pendingAt ? ['주문 페이지 버전'] : [])],
+      changed: [...changedLinkNames(now, next), ...(Number(encAt) ? ['주문 암호화 키'] : []), ...(pageHash.pendingAt ? ['주문 페이지 버전'] : []), ...(Number(pushRmAt) ? ['새 주문 알림 받는 기기 빼기'] : [])],
     };
     const menu = applyLinks(JSON.parse(new TextDecoder().decode(hexToBytes(body))), now);
     const prices = {};
@@ -107,6 +111,17 @@ export function makeReader(config, { batch = false } = {}) {
     const list = await read(reg, 'pushTargetsOf', [BigInt(storeId)]);
     return list.map((hex) => { try { return parsePushTarget(JSON.parse(new TextDecoder().decode(hexToBytes(hex)))); } catch { return null; } }).filter(Boolean);
   }
+  /** 받을 곳 칸별 상태(가게 웹앱 관리용, 작업기록 3.72): [{ index, target, removeAt }]. 옛 레지스트리면 빈 배열. */
+  async function pushSlots(storeId) {
+    try {
+      const [targets, removeAt] = await read(reg, 'pushSlotsOf', [BigInt(storeId)]);
+      return targets.map((hex, index) => {
+        let target = null;
+        try { target = parsePushTarget(JSON.parse(new TextDecoder().decode(hexToBytes(hex)))); } catch {}
+        return { index, target, removeAt: Number(removeAt[index]) };
+      });
+    } catch { return []; }
+  }
   /** 계정의 주문 처리 키(작업기록 3.62). 계정이 아직 없거나 키가 없으면 null. */
   async function orderKeyOf(account) {
     try {
@@ -115,5 +130,11 @@ export function makeReader(config, { batch = false } = {}) {
     } catch { return null; }
   }
 
-  return { pub, chain, reg, esc, readStore, readOrder, sealedContentOf, ordersOfCustomer, ordersOfStore, relationOf, now, storeExists, orderIdFromLogs, storeByMirror, pushTargets, orderKeyOf };
+  /** 가게 금고 잔액(wei, 작업기록 3.69). 금고가 없는 옛 배포면 null. */
+  async function vaultOf(storeId) {
+    if (!config.gasFund) return null;
+    try { return await pub.readContract({ address: config.gasFund, abi: VAULT_ABI, functionName: 'vaultOf', args: [BigInt(storeId)] }); } catch { return null; }
+  }
+
+  return { pub, chain, reg, esc, readStore, readOrder, sealedContentOf, ordersOfCustomer, ordersOfStore, relationOf, now, storeExists, orderIdFromLogs, storeByMirror, pushTargets, pushSlots, orderKeyOf, vaultOf };
 }

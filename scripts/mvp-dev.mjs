@@ -1,5 +1,6 @@
 // MVP 로컬 미리보기: mvp-local 환경 + 시험 가게 1곳 등록 + 주문 페이지(app/dist) 서버.
 // 실제 미러와 같은 코드로 낸다: 미러 함수(mirror/worker.js)가 /s/(번호)/ 가게 페이지·sitemap·agent.txt·/mcp를 처리하고, 나머지는 정적 파일이다.
+import { regionOf } from '../core/near.mjs';
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -9,10 +10,10 @@ import { bytesToHex, encodeFunctionData } from 'viem';
 import { startLocal } from './mvp-local.mjs';
 import { buildApp } from './build-app.mjs';
 import { loadBrand } from '../lib/brand.mjs';
-import { toZeroAccount, sendCalls, gasFundPaymaster, zeroBundlerClient } from '../core/account.mjs';
+import { toZeroAccount, sendCalls, sendCallsWithDeposit, gasFundPaymaster, zeroBundlerClient } from '../core/account.mjs';
 import { fakePasskey } from '../core/test-passkey.mjs';
 import { keyPairFromSeed } from '../core/seal.mjs';
-import { registryAbi } from '../core/abi.mjs';
+import { registryAbi, vaultAbi } from '../core/abi.mjs';
 import { splitLinks } from '../core/order.mjs';
 import { ROOT } from '../lib/common.mjs';
 import { pagesAssets } from '../lib/pages-assets.mjs';
@@ -33,19 +34,32 @@ const require_zlib = () => zlib;
 
 export const STORE_SEED = '0x' + '11'.repeat(32); // 시험 가게 암호화 키 씨앗(실제는 패스키 PRF)
 
-/** 로컬 체인에 시험 가게를 등록한다(가스는 가스 기금). ownerByte로 가게 계정(가짜 패스키)을 가른다. 사칭 등록 시험(mvp-mirror)도 쓴다.
- *  주소·결제 링크·전화·프로필은 보안 칸으로 따로 올린다(registerWithLinks, 작업기록 3.40). */
-export async function registerStore({ info, pub }, { ownerByte = 7, menu, params, mirrors }) {
+/** 로컬 체인의 계정에 ETH를 준다(사장이 거래소에서 가게 계정 주소로 보내는 것을 흉내, 작업기록 3.69). */
+export async function fundLocal(pub, address, wei) {
+  await pub.request({ method: 'anvil_setBalance', params: [address, `0x${BigInt(wei).toString(16)}`] });
+}
+
+/** 로컬 체인에 시험 가게를 등록한다. ownerByte로 가게 계정(가짜 패스키)을 가른다. 사칭 등록 시험(mvp-mirror)도 쓴다.
+ *  주소·결제 링크·전화·프로필은 보안 칸으로 따로 올린다(registerWithLinks, 작업기록 3.40).
+ *  가게 금고(작업기록 3.69): 가게 계정에 ETH를 넣어 두고, 등록 작업의 가스를 계정이 내며 남는 돈을 같은 작업에서 새 가게 금고에 넣는다. */
+/** region: 지역 칸. 메뉴에 seller.geo가 있으면 그 좌표의 격자 칸(작업기록 3.73), 없으면 0(근처 목록에 안 나옴). */
+export async function registerStore({ info, pub }, { ownerByte = 7, menu, params, mirrors, fundWei = 10n ** 18n, region }) {
+  if (region == null) region = menu.seller?.geo ? regionOf(menu.seller.geo.lat, menu.seller.geo.lng) : 0;
   const owner = await toZeroAccount({ client: pub, owner: fakePasskey({ privateKey: new Uint8Array(32).fill(ownerByte) }), factory: info.factory });
   const encKeys = await keyPairFromSeed(STORE_SEED);
   const bundler = await zeroBundlerClient({ client: pub, url: info.bundler });
   const split = splitLinks(menu, { mirrors });
   const hex = (o) => bytesToHex(new TextEncoder().encode(JSON.stringify(o)));
-  await sendCalls(bundler, owner, [{ to: info.registry, data: encodeFunctionData({ abi: registryAbi, functionName: 'registerWithLinks', args: [
-    hex(split.menu), [{ id: 1, price: 19500n }, { id: 2, price: 2000n }], [{ id: 101, price: 2000n }],
-    2818, encKeys.publicKey, params, hex(split.links),
-  ] }) }], { paymaster: gasFundPaymaster(info.gasFund) });
-  return { owner, encKeys };
+  const next = (await pub.readContract({ address: info.registry, abi: registryAbi, functionName: 'storeCount' })) + 1n;
+  await fundLocal(pub, owner.address, fundWei);
+  await sendCallsWithDeposit(bundler, owner, (value) => [
+    { to: info.registry, data: encodeFunctionData({ abi: registryAbi, functionName: 'registerWithLinks', args: [
+      hex(split.menu), [{ id: 1, price: 19500n }, { id: 2, price: 2000n }], [{ id: 101, price: 2000n }],
+      region, encKeys.publicKey, params, hex(split.links),
+    ] }) },
+    { to: info.gasFund, value, data: encodeFunctionData({ abi: vaultAbi, functionName: 'deposit', args: [next] }) },
+  ], fundWei);
+  return { owner, encKeys, storeId: Number(next) };
 }
 
 export async function startDev({ port = 8790, quiet = false } = {}) {
@@ -66,12 +80,12 @@ export async function startDev({ port = 8790, quiet = false } = {}) {
   };
   const params = {
     acceptWindow: 600, prepTime: 1200, readyGrace: 1800, pickupWindow: 3600, disputeWindow: 1800,
-    cookFeeBps: 3000, noShowFeeBps: 5000, bondBps: 5000, payments: 6, firstPrepaidOnly: false, maxDaysAhead: 0, arbitrator: '0x0000000000000000000000000000000000000000',
+    cookFeeBps: 3000, noShowFeeBps: 5000, bondBps: 5000, payments: 6, firstPrepaidOnly: false, maxDaysAhead: 2, arbitrator: '0x0000000000000000000000000000000000000000',
   };
   const { owner: storeOwner, encKeys } = await registerStore(local, { ownerByte: 7, menu, params, mirrors: [`http://localhost:${port}`] });
   // 가게가 이 빌드의 주문 페이지 해시를 체인에 약속한다(명세 2.7·8.2, 실제로는 등록 스킬·가게 웹앱이 한다)
   const pageHash = JSON.parse(fs.readFileSync(path.join(ROOT, 'app', 'dist', 'page-build.json'), 'utf8')).hash;
-  await sendCalls(await zeroBundlerClient({ client: pub, url: info.bundler }), storeOwner, [{ to: info.registry, data: encodeFunctionData({ abi: registryAbi, functionName: 'setPageHash', args: [1n, pageHash] }) }], { paymaster: gasFundPaymaster(info.gasFund) });
+  await sendCalls(await zeroBundlerClient({ client: pub, url: info.bundler }), storeOwner, [{ to: info.registry, data: encodeFunctionData({ abi: registryAbi, functionName: 'setPageHash', args: [1n, pageHash] }) }], { paymaster: gasFundPaymaster(info.gasFund, 1) });
 
   const config = { chainId: info.chainId, rpcs: [info.rpc], bundlers: [info.bundler], entryPoint: info.entryPoint, registry: info.registry, escrow: info.escrow, factory: info.factory, gasFund: info.gasFund, storeId: 1,
     // 미러는 stores에 적은 가게만 다룬다(명세 7.2 가게별 미러). 로컬 시험은 한 서버에서 가게 둘(1: 미리 등록, 2: 가게 웹앱 시험이 등록)을 연다.

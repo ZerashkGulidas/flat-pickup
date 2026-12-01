@@ -59,8 +59,35 @@ export function sellerFooter(menu, config, brand = {}) {
   // 빈 칸은 빼고 보인다(리허설 가상 가게처럼 번호가 없는 경우)
   const parts = [`판매자: ${esc(s.name)}`, s.bizNo && `사업자등록번호 ${esc(s.bizNo)}`, s.mailOrderNo && `통신판매업 ${esc(s.mailOrderNo)}`, s.addr && esc(s.addr), s.tel && esc(s.tel)].filter(Boolean);
   return `<footer class="muted">${parts.join(' · ')}<br>
-  호스팅: ${esc(config.hostingOperator || '가게')} · 이 화면은 체인의 가게 정보를 그대로 보여줍니다. ${esc(brand.name || '이 주문 방식')}에는 중개자가 없고 수수료가 없습니다.${!config.hideDocsLink && /^https:\/\//.test(brand.docsUrl || '') ? ` <a href="${esc(brand.docsUrl)}">${esc(brand.name)}${josa(brand.name, '란')}? 가게도 0%로 등록하기</a>` : ''}</footer>`;
+  호스팅: ${esc(config.hostingOperator || '가게')} · 가게가 직접 올린 정보입니다. ${esc(brand.name || '이 주문 방식')}에는 중개자가 없고 수수료가 0원입니다.${!config.hideDocsLink && /^https:\/\//.test(brand.docsUrl || '') ? ` <a href="${esc(brand.docsUrl)}" rel="nofollow">${esc(brand.name)}${josa(brand.name, '란')}? 가게도 0%로 등록하기</a>` : ''}</footer>`;
 }
+
+/** 짧은 시각(오늘이면 "오후 9:40", 다른 날이면 "12월 1일 오후 9:40"). 손님·사장 화면용. */
+export function hm(ts, nowMs = Date.now()) {
+  if (!ts || Number(ts) === 0) return '';
+  const d = new Date(Number(ts) * 1000);
+  const opt = { timeZone: 'Asia/Seoul', hour: 'numeric', minute: '2-digit' };
+  const day = (x) => x.toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul' });
+  const t = d.toLocaleTimeString('ko-KR', opt);
+  return day(d) === day(new Date(nowMs)) ? t : `${d.toLocaleDateString('ko-KR', { timeZone: 'Asia/Seoul', month: 'long', day: 'numeric' })} ${t}`;
+}
+
+/** 오류를 사장·손님이 알아들을 말로(작업기록 3.67). 지갑·번들러·체인의 영어 오류를 그대로 보이지 않는다.
+ *  우리가 직접 쓴 한국어 문장은 그대로 둔다. 원문은 errHtml의 "자세한 오류"에 접어 둔다. */
+export function friendly(e) {
+  const raw = String(e?.shortMessage || e?.message || e || '');
+  if (e?.name === 'NotAllowedError' || /not allowed|timed out or was not allowed|NotAllowedError|AbortError/i.test(raw)) return '지문·얼굴 인증이 끝나지 않았습니다. 다시 눌러 주세요.';
+  if (/Failed to fetch|NetworkError|network error|fetch failed|ECONN|timeout|timed out|시간 초과/i.test(raw)) return '연결이 불안정합니다. 잠시 뒤 다시 눌러 주세요.';
+  if (/[가-힣]/.test(raw) && !/0x[0-9a-fA-F]{8}/.test(raw)) return raw;
+  return '처리하지 못했습니다. 잠시 뒤 다시 눌러 주세요. 계속되면 아래 "자세한 오류"를 AI에게 보여 주세요.';
+}
+export function errHtml(e) {
+  const raw = String(e?.shortMessage || e?.message || e || '');
+  const f = friendly(e);
+  return `${esc(f)}${f !== raw && raw ? `<details class="small muted"><summary>자세한 오류</summary>${esc(raw)}</details>` : ''}`;
+}
+/** #err 칸(또는 el)에 오류를 보인다. */
+export function showErr(e, el = document.querySelector('#err')) { if (el) el.innerHTML = errHtml(e); }
 
 export function busy(btn, text) {
   const old = btn.textContent;

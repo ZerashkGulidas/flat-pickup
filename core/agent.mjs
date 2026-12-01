@@ -5,6 +5,9 @@
 // 체인의 다른 등록(같은 상호의 사칭 등록 포함)을 번호로 물어도 답하지 않는다(작업기록 3.38).
 import { priceLines, compare, checkSameOrder, conditionNotes, b64urlEncode, won, STATUS, servesStore, declaredMirror } from './order.mjs';
 
+// 다른 앱 가격(배민 등 손님 관측값)은 이 가게 서버(미러 함수)를 지나간다. 이 응답 계산에만 쓰고 저장·기록·전달하지 않고 버린다(2026-12-01 사용자 결정, 작업기록 3.68).
+// 이 파일에 관측값을 기록하는 코드(console.log, 저장소 쓰기, 외부 요청)를 넣지 않는다.
+export const OBS_DISCARD = '다른 앱 가격(observation)은 이 가게의 서버(미러 함수)를 지나갑니다. 이 서버는 그 값을 이 응답의 비교 계산에만 쓰고 저장·기록하거나 다른 곳에 보내지 않고 버립니다(폐기). 손님이 그 앱에서 그때 본 한 건의 값만 넣으세요.';
 const PRINCIPLE = '가게와 메뉴는 사용자가 고릅니다. 이 도구는 같은 가게·같은 메뉴의 채널별 가격만 비교합니다. 금액은 도구가 계산한 숫자만 쓰고 직접 계산하지 않습니다. 결제는 사용자가 주문 페이지에서 직접 승인합니다.';
 
 // 대화 안 카드(MCP Apps 2026-01-26, 작업기록 3.33). 이 도구들의 결과를 대화창이 카드(app/src/card.js)로 그린다.
@@ -81,7 +84,7 @@ const TOOLS = [
       properties: {
         storeId: { type: 'integer' },
         lines: { type: 'array', items: { type: 'object', properties: { itemId: { type: 'integer' }, qty: { type: 'integer' }, optIds: { type: 'array', items: { type: 'integer' } } }, required: ['itemId'] } },
-        observation: { type: 'object', description: '다른 채널 관측값: { channel, total, source, observedAt, items:[{name,opts,qty}] }' },
+        observation: { type: 'object', description: `다른 채널 관측값: { channel, total, source, observedAt, items:[{name,opts,qty}] }. ${OBS_DISCARD}` },
       },
       required: ['lines'],
     },
@@ -94,7 +97,7 @@ const TOOLS = [
     _meta: withCard,
     inputSchema: {
       type: 'object',
-      properties: { storeId: { type: 'integer' }, lines: { type: 'array', items: { type: 'object' } }, observation: { type: 'object' } },
+      properties: { storeId: { type: 'integer' }, lines: { type: 'array', items: { type: 'object' } }, observation: { type: 'object', description: OBS_DISCARD } },
       required: ['lines'],
     },
   },
@@ -151,6 +154,7 @@ export function makeMcpHandler({ config, reader, origin, cardHtml, brand }) {
       const obs = a.observation;
       let result = { direct: priced.total, detail: priced.detail.map((d) => ({ name: d.name, options: d.optNames, qty: d.qty, amount: d.amount })) };
       if (obs) {
+        result.observationHandling = '받은 다른 앱 가격은 이 비교 계산에만 썼고 저장·기록하지 않았습니다(폐기).';
         const same = checkSameOrder(priced.detail, { items: obs.items?.map((i) => ({ qty: i.qty, opts: i.opts || [] })) });
         result.comparison = same.ok ? { ...compare(priced.total, { total: Number(obs.total) }), other: { channel: obs.channel, total: Number(obs.total), source: obs.source, observedAt: obs.observedAt, payMethodDiscount: '반영 전' } }
           : { verdict: 'mismatch', message: `같은 주문이 아니라 비교하지 않습니다: ${same.reason}` };

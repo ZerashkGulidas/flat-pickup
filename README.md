@@ -12,7 +12,7 @@ Flat Pickup is an open-source, zero-commission protocol that lets Korean restaur
 - 가게는 자기 메뉴와 가격을 체인에 등록하고, 자기 명의 무료 호스팅에 주문 페이지를 올립니다.
 - 손님의 AI는 손님이 고른 가게의 같은 메뉴를 채널별로 비교하고, 직주문이 더 싸면 주문 링크를 줍니다.
 - 결제는 손님이 주문 페이지에서 지문·얼굴 인증으로 직접 승인합니다. 지금은 매장 결제(체인에 돈이 없음)와 가게가 계약한 PG 결제 링크만 씁니다.
-- 프로토콜 수수료는 0%이고, 가스비는 누구나 채울 수 있는 가스 기금이 냅니다.
+- 프로토콜 수수료는 0%입니다. 주문을 체인에 기록하는 가스비는 가게마다 있는 가게 금고가 냅니다. 가게가 등록할 때 조금 넣고, 누구나 채울 수 있으며, 꺼내기는 그 가게만 합니다.
 
 ## 가게를 등록하는 법 (요약)
 
@@ -23,9 +23,9 @@ Flat Pickup is an open-source, zero-commission protocol that lets Korean restaur
 1. 메뉴를 알려 줍니다(메뉴판 사진). AI가 메뉴·가격 초안을 만듭니다.
 2. 무료 Cloudflare 계정에 가입합니다(실제 가게라면 가게 명의).
 3. [미러 묶음](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip)을 압축을 풀지 않고 Cloudflare Pages에 그대로 올립니다(Create application 화면 맨 아래 "Continue to Pages" → 직접 올리기). 주소가 `.pages.dev`로 끝나야 합니다.
-4. 휴대폰으로 그 주소의 `/store`를 열어 초안을 붙여 넣고, 알림을 켜고, "등록하기"를 누릅니다(패스키 만들기와 서명이 이어서 뜹니다).
+4. 휴대폰으로 그 주소의 `/store`를 열어 초안을 붙여 넣고, 알림을 켜고, 가게 계정을 만든 뒤 그 주소로 Base 네트워크 ETH를 조금 보내고(가게 금고. 이 리허설에서는 Base Sepolia 시험넷 ETH), "등록하기"를 누릅니다.
 
-등록 한 번에 가게 등록, 주문 페이지 버전 약속, 이 주소를 가게의 것으로 적기, 알림 받을 곳, 주문 처리 키(주문마다 인증 없이 접수·준비 완료·코드 확인)가 함께 됩니다. 가입비가 없고 가스비는 가스 기금이 냅니다. 가게번호를 넣어 다시 올리기, 알림 앱 설치, 검색엔진(빙·네이버) 알리기는 자동이라 할 일이 없습니다.
+등록 한 번에 가게 등록, 주문 페이지 버전 약속, 이 주소를 가게의 것으로 적기, 알림 받을 곳, 주문 처리 키(주문마다 인증 없이 접수·준비 완료·코드 확인)가 함께 됩니다. 가입비가 없고, 등록 뒤 가스비는 가게 금고가 냅니다. 가게번호를 넣어 다시 올리기, 알림 앱 설치, 검색엔진(빙·네이버) 알리기는 자동이라 할 일이 없습니다.
 
 ## 누가 무엇을 읽나
 
@@ -54,12 +54,12 @@ Flat Pickup is an open-source, zero-commission protocol that lets Korean restaur
 | 항목 | 값 |
 |---|---|
 | 체인 | Base Sepolia (체인 ID 84532) |
-| StoreRegistry(정품 레지스트리) | `0x6cfaaa2b0fa5613f28a4745f924899ef293df611` |
-| OrderEscrow | `0xb2ea242326944446b2116ac7ce0b3310a2b39001` |
-| ZeroAccountFactory | `0xda0eb7debf1008a609a55aeab5c60211267d16b4` |
-| GasFund | `0x5a1b609c53d4de1adb6a60f5ae8d3190a6bc1867` |
+| StoreRegistry(정품 레지스트리) | `0x0132f15b144abfe42704b156526739141e5d6c83` |
+| OrderEscrow | `0x48d7c1db5e21f27f68e3f32a218a61399e109716` |
+| ZeroAccountFactory | `0xef8acf2837bddd0f740c657ec8b2e78f2796dc91` |
+| StoreVault(가게 금고) | `0xf7999b0d1734ddccb547ea90d4f84c2cb93ef33d` |
 | EntryPoint v0.8 | `0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108` |
-| 미러 묶음 | [release/flat-pickup-mirror.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip), 주문 페이지 빌드 해시 `0xf783f363348b92e3ae1892c558b278c2680b71dc6014369113ad7feb9c30f35f` |
+| 미러 묶음 | [release/flat-pickup-mirror.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip), 주문 페이지 빌드 해시 `0x82961b58d91267987b5f52300d0156fe45b68f6a5a09f02fa3435fe35f85142e` |
 | 가게 감시 Worker 묶음 | [release/flat-pickup-watch.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-watch.zip) |
 | 손님 지침 지문 | [site/guide-fingerprints.json](https://github.com/ZerashkGulidas/flat-pickup/blob/main/site/guide-fingerprints.json), 각 가게 미러의 `/guide-fingerprints.json` |
 

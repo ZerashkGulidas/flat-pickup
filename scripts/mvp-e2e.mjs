@@ -1,10 +1,11 @@
-// MVP 흐름 점검: 패스키 계정 + 가스 기금 + 번들러로 매장 결제 포장 주문을 끝까지 돌린다.
-// 가게 등록 → 손님 주문(암호화) → 가게 복호화·총액 확인 → 접수 → 준비 완료 → 코드 확인(정산),
-// 그리고 수락 뒤 손님 취소. 손님·가게 계정은 ETH가 0이고 가스는 가스 기금이 낸다.
+// MVP 흐름 점검: 패스키 계정 + 가게 금고 + 번들러로 매장 결제 포장 주문을 끝까지 돌린다.
+// 가게 등록(계정이 자기 ETH로 내고 남는 돈을 금고에) → 손님 주문(암호화) → 가게 복호화·총액 확인 → 접수 → 준비 완료 → 코드 확인(정산),
+// 그리고 수락 뒤 손님 취소. 손님 계정은 ETH가 0이고, 등록 뒤의 가스는 모두 그 가게 금고가 낸다(작업기록 3.69).
 import assert from 'node:assert/strict';
 import { bytesToHex, decodeEventLog, keccak256, encodeFunctionData, toHex } from 'viem';
 import { startLocal } from './mvp-local.mjs';
-import { toZeroAccount, sendCalls, gasFundPaymaster, zeroBundlerClient, webCryptoOrderSigner, orderKeyXY } from '../core/account.mjs';
+import { toZeroAccount, sendCalls, sendCallsWithDeposit, gasFundPaymaster, zeroBundlerClient, webCryptoOrderSigner, orderKeyXY } from '../core/account.mjs';
+import { fundLocal } from './mvp-dev.mjs';
 import { fakePasskey } from '../core/test-passkey.mjs';
 import { paymentChoices } from '../core/order.mjs';
 import { encodeContent, orderHash, seal, unseal, decodeContent, priceLines, sodium, randomHex } from '../lib/common.mjs';
@@ -24,7 +25,7 @@ const log = (...a) => console.log('·', ...a);
 const { info, art, pub, stop } = await startLocal({ quiet: true });
 try {
   const bundler = await zeroBundlerClient({ client: pub, url: info.bundler });
-  const paymaster = gasFundPaymaster(info.gasFund);
+  const paymaster = gasFundPaymaster(info.gasFund, 1);
   const reg = { address: info.registry, abi: art.StoreRegistry.abi };
   const esc = { address: info.escrow, abi: art.OrderEscrow.abi };
   const gasLog = [];
@@ -35,20 +36,29 @@ try {
     gasLog.push({ step, gas: receipt.actualGasUsed });
     return receipt;
   };
-  const fundBefore = await pub.readContract({ address: info.gasFund, abi: art.GasFund.abi, functionName: 'balance' });
-
   // 가게: 패스키로 계정, 암호화 키를 만들고 등록한다
   const storeKey = await toZeroAccount({ client: pub, owner: fakePasskey(), factory: info.factory });
   const s = await sodium();
   const enc = s.crypto_box_keypair(); // 실제 가게 웹앱은 패스키 PRF로 만든다(명세 2.3)
-  step = '가게 등록(계정 생성 포함)';
-  await send(storeKey, [{ to: reg.address, data: encodeFunctionData({ ...reg, functionName: 'register', args: [
-    bytesToHex(new TextEncoder().encode(JSON.stringify(MENU))), [{ id: 1, price: 19500n }], [{ id: 101, price: 2000n }],
-    2818, bytesToHex(enc.publicKey), PARAMS,
-  ] }) }]);
+  step = '가게 등록(계정 생성·금고 넣기 포함)';
+  // 사장이 거래소에서 가게 계정 주소로 0.01 ETH를 보냈다고 친다. 등록 작업의 가스는 계정이 내고, 남는 돈은 같은 작업에서 금고로 간다.
+  const FUND = 10n ** 16n;
+  await fundLocal(pub, storeKey.address, FUND);
+  const regRes = await sendCallsWithDeposit(bundler, storeKey, (value) => [
+    { to: reg.address, data: encodeFunctionData({ ...reg, functionName: 'register', args: [
+      bytesToHex(new TextEncoder().encode(JSON.stringify(MENU))), [{ id: 1, price: 19500n }], [{ id: 101, price: 2000n }],
+      2818, bytesToHex(enc.publicKey), PARAMS,
+    ] }) },
+    { to: info.gasFund, value, data: encodeFunctionData({ abi: art.StoreVault.abi, functionName: 'deposit', args: [1n] }) },
+  ], FUND);
+  assert.equal(regRes.receipt.success, true);
+  gasLog.push({ step, gas: regRes.receipt.actualGasUsed });
   const storeId = 1n;
   assert.equal(await pub.readContract({ ...reg, functionName: 'ownerOf', args: [storeId] }), storeKey.address);
-  log('가게 등록: 패스키 계정', storeKey.address, '(ETH 0, 가스는 가스 기금)');
+  const vaultOf = () => pub.readContract({ address: info.gasFund, abi: art.StoreVault.abi, functionName: 'vaultOf', args: [storeId] });
+  const fundBefore = await vaultOf();
+  assert.equal(fundBefore, regRes.deposited);
+  log('가게 등록: 패스키 계정', storeKey.address, `· 등록 가스는 계정이 내고 금고에 ${Number(regRes.deposited) / 1e18} ETH`);
 
   // 손님: 주문 내용을 만들고 가게 공개키로 봉인해 주문한다(매장 결제)
   const customer = await toZeroAccount({ client: pub, owner: fakePasskey(), factory: info.factory });
@@ -138,10 +148,23 @@ try {
   assert.equal((await pub.readContract({ ...reg, functionName: 'paramsOf', args: [storeId] })).firstPrepaidOnly, false);
   log('첫 손님 선결제만: 켜고 끄기 바로 적용, 첫 손님 화면에서 매장 결제 빠짐');
 
-  for (const a of [storeKey.address, customer.address]) assert.equal(await pub.getBalance({ address: a }), 0n);
-  const fundAfter = await pub.readContract({ address: info.gasFund, abi: art.GasFund.abi, functionName: 'balance' });
+  assert.equal(await pub.getBalance({ address: customer.address }), 0n);
+  const fundAfter = await vaultOf();
   assert.ok(fundAfter < fundBefore);
-  log('손님·가게 계정 ETH 0. 가스 기금 사용', Number(fundBefore - fundAfter) / 1e18, 'ETH(로컬 가스 가격 기준)');
+  const vaultBal = await pub.readContract({ address: info.gasFund, abi: art.StoreVault.abi, functionName: 'balance' });
+  assert.ok(vaultBal >= fundAfter, '금고 합계는 EntryPoint 잔액을 넘지 않는다');
+  log('손님 계정 ETH 0. 등록 뒤 가스는 가게 금고가 냄:', Number(fundBefore - fundAfter) / 1e18, 'ETH(로컬 가스 가격 기준)');
+  // 공개 성능 지표(명세 7.7): 체인 기록만으로 다시 계산한다
+  const { computeMetrics, formatMetrics } = await import('./metrics.mjs');
+  const { makeReader } = await import('../core/chain.mjs');
+  const m = await computeMetrics(makeReader({ chainId: info.chainId, rpcs: [info.rpc], registry: info.registry, escrow: info.escrow }));
+  assert.equal(m.orders, 3);
+  assert.equal(m.settled, 2);
+  assert.equal(m.refunded, 1);
+  assert.equal(m.refundReasons['조리 중 손님 취소'] ?? m.refundReasons['손님 취소'], 1);
+  assert.equal(m.acceptSeconds.n, 3);
+  console.log(formatMetrics(m).split('\n').map((l) => `  ${l}`).join('\n'));
+  log('공개 성능 지표: 체인 기록에서 정산 성공률·접수까지 시간·환불 이유를 다시 계산');
   console.log('\n작업별 실제 가스(UserOperation 전체, 로컬 체인 기준):');
   for (const g of gasLog) console.log(`  ${g.step.padEnd(22)} ${g.gas.toLocaleString()}`);
   console.log('\nMVP 흐름 통과');

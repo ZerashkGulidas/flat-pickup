@@ -91,8 +91,9 @@ function stubSignature() {
  * @param factory ZeroAccountFactory 주소
  * @param orderSigner (선택) 주문 처리 키 서명자(webCryptoOrderSigner). 주면 이 계정 객체는 패스키 대신 이 키로 서명한다.
  *                접수·준비 완료·코드 확인만 보낼 때 쓴다. 그 밖의 호출은 계정이 검증에서 거부한다.
+ * @param address (선택) 계정 주소. 패스키를 바꿔 옮겨 온 계정(setSigner, 작업기록 3.71)은 공개키로 계산한 주소와 다르므로 기록한 주소를 준다.
  */
-export async function toZeroAccount({ client, owner, factory, entryPointAddress = ENTRY_POINT, orderSigner }) {
+export async function toZeroAccount({ client, owner, factory, entryPointAddress = ENTRY_POINT, orderSigner, address: fixedAddress }) {
   const [qx, qy] = splitPublicKey(owner.publicKey);
   const entryPoint = { abi: entryPoint08Abi, address: entryPointAddress, version: '0.8' };
   return toSmartAccount({
@@ -100,6 +101,7 @@ export async function toZeroAccount({ client, owner, factory, entryPointAddress 
     entryPoint,
     owner,
     async getAddress() {
+      if (fixedAddress) return fixedAddress;
       return client.readContract({ address: factory, abi: factoryAbi, functionName: 'getAddress', args: [qx, qy] });
     },
     async getFactoryArgs() {
@@ -146,9 +148,14 @@ export async function toZeroAccount({ client, owner, factory, entryPointAddress 
   });
 }
 
-/** 가스 기금 페이마스터. 서명이 필요 없어 주소와 가스 한도만 붙인다. */
-export function gasFundPaymaster(address, { verificationGas = 120_000n, postOpGas = 60_000n } = {}) {
-  const data = { paymaster: address, paymasterData: '0x', paymasterVerificationGasLimit: verificationGas, paymasterPostOpGasLimit: postOpGas };
+/**
+ * 가게 금고 페이마스터(StoreVault, 작업기록 3.69). 서명은 필요 없고, 어느 가게 금고가 낼지를 paymasterData(가게번호 8바이트)로 붙인다.
+ * 금고는 묶음의 모든 호출이 그 가게에 대한 것인지 확인한다. 미러 설정의 이름은 그대로 gasFund다.
+ */
+export function gasFundPaymaster(address, storeId, { verificationGas = 160_000n, postOpGas = 100_000n } = {}) {
+  if (!storeId) throw new Error('가게 금고가 낼 가게번호가 필요합니다');
+  const paymasterData = `0x${BigInt(storeId).toString(16).padStart(16, '0')}`;
+  const data = { paymaster: address, paymasterData, paymasterVerificationGasLimit: verificationGas, paymasterPostOpGasLimit: postOpGas };
   return {
     async getPaymasterStubData() { return { ...data, isFinal: true }; },
     async getPaymasterData() { return data; },
@@ -192,7 +199,32 @@ export async function zeroBundlerClient({ client, url, pollingInterval = 2_000 }
  * @returns { receipt, userOpHash }  receipt.success가 false면 호출이 체인에서 실패한 것이다.
  */
 export async function sendCalls(bundler, account, calls, { paymaster } = {}) {
-  const prepared = await bundler.prepareUserOperation({ account, calls, paymaster });
+  return sendPrepared(bundler, account, await bundler.prepareUserOperation({ account, calls, paymaster }));
+}
+
+/** 페이마스터 없이 이 작업의 최대 가스비(계정이 EntryPoint에 미리 내는 돈). */
+export function selfPaidMaxCost(op) {
+  return (op.verificationGasLimit + op.callGasLimit + op.preVerificationGas) * op.maxFeePerGas;
+}
+
+/**
+ * 계정이 자기 ETH로 가스를 내고, 남는 돈을 같은 작업에서 가게 금고에 넣는다(가게 등록·금고 채우기, 작업기록 3.69).
+ * callsFor(value): 금고에 넣을 금액을 받아 호출 묶음을 만든다. available: 계정의 ETH 잔액(wei).
+ * 먼저 금액 1 wei로 가스를 견적하고, 최대 가스비의 1.3배를 남긴 나머지를 넣는다. 금액은 호출 자료의 길이를 바꾸지 않으므로 견적이 그대로 맞는다.
+ * @returns { receipt, userOpHash, deposited }
+ */
+export async function sendCallsWithDeposit(bundler, account, callsFor, available) {
+  const prepared = await bundler.prepareUserOperation({ account, calls: callsFor(1n) });
+  if (prepared.verificationGasLimit < MIN_VERIFICATION_GAS) prepared.verificationGasLimit = MIN_VERIFICATION_GAS;
+  const reserve = (selfPaidMaxCost(prepared) * 13n) / 10n;
+  if (available <= reserve) throw new Error(`가게 계정의 ETH가 모자랍니다(가스에만 약 ${reserve} wei가 필요합니다)`);
+  const deposited = available - reserve;
+  prepared.callData = await account.encodeCalls(callsFor(deposited));
+  const r = await sendPrepared(bundler, account, prepared);
+  return { ...r, deposited };
+}
+
+async function sendPrepared(bundler, account, prepared) {
   if (prepared.verificationGasLimit < MIN_VERIFICATION_GAS) prepared.verificationGasLimit = MIN_VERIFICATION_GAS;
   prepared.signature = await account.signUserOperation(prepared);
   // account를 넘기면 viem이 다시 준비(prepare)하므로, 서명한 그대로 보내려고 sender와 EntryPoint 주소만 넘긴다.

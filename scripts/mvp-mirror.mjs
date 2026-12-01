@@ -90,7 +90,7 @@ try {
   // 1-2. 보안 칸(작업기록 3.40): 결제 링크·주소·전화는 linksOf에서만 읽고, 바꾸면 7일 뒤 적용, 대기 중 취소 가능.
   const reader = makeReader(d.config);
   const bundler = await zeroBundlerClient({ client: d.pub, url: d.info.bundler });
-  const asStore = (fn, args) => sendCalls(bundler, d.storeOwner, [{ to: d.info.registry, data: encodeFunctionData({ abi: registryAbi, functionName: fn, args }) }], { paymaster: gasFundPaymaster(d.info.gasFund) });
+  const asStore = (fn, args) => sendCalls(bundler, d.storeOwner, [{ to: d.info.registry, data: encodeFunctionData({ abi: registryAbi, functionName: fn, args }) }], { paymaster: gasFundPaymaster(d.info.gasFund, 1) });
   const hex = (o) => bytesToHex(new TextEncoder().encode(JSON.stringify(o)));
   let ls = await reader.readStore(1);
   assert.equal(ls.menu.seller.tel, '032-000-0000', '전화는 보안 칸에서 읽는다');
@@ -190,7 +190,7 @@ try {
     const other = await d.registerStore({ ownerByte: 0x42, menu: { ...d.menu, seller: { ...d.menu.seller, name: '선점 시도' } }, params: d.params, mirrors: [origin] });
     const otherId = Number(await reader.pub.readContract({ ...reader.reg, functionName: 'storeCount' }));
     await assert.rejects(
-      sendCalls(bundler, other.owner, [{ to: d.info.registry, data: encodeFunctionData({ abi: registryAbi, functionName: 'claimMirror', args: [BigInt(otherId), mirrorKey(origin)] }) }], { paymaster: gasFundPaymaster(d.info.gasFund) })
+      sendCalls(bundler, other.owner, [{ to: d.info.registry, data: encodeFunctionData({ abi: registryAbi, functionName: 'claimMirror', args: [BigInt(otherId), mirrorKey(origin)] }) }], { paymaster: gasFundPaymaster(d.info.gasFund, otherId) })
         .then((r) => { if (!r.receipt.success) throw new Error('MirrorTaken'); }),
       /MirrorTaken|revert|fail/i,
     );
@@ -210,7 +210,7 @@ try {
     const st1 = await reader.readStore(1);
     const placed = await sendCalls(bundler, cust, [{ to: d.info.escrow, data: encodeFunctionData({ abi: escrowAbi, functionName: 'placeOrder', args: [{
       storeId: 1n, payment: 2, fulfil: 0, foodAmount: 0n, orderHash: keccak256('0x01'), codeHash: keccak256('0x02'), menuVersion: st1.menuVersion, pickupAt: 0n, sealedContent: '0x01',
-    }] }) }], { paymaster: gasFundPaymaster(d.info.gasFund) });
+    }] }) }], { paymaster: gasFundPaymaster(d.info.gasFund, 1) });
     const orderId = reader.orderIdFromLogs(placed.receipt.logs);
     assert.ok(orderId > 0);
     const pushes = [];
@@ -257,6 +257,21 @@ try {
     // 알림 내용은 종류와 주문 번호뿐이다. 문구·주소는 서비스 워커가 정한다(공개 구독이라 내용을 믿지 않는다).
     assert.deepEqual(msg, { kind: 'order', orderId });
     console.log('· 가게번호 없는 미러: 체인에서 이 주소를 처음 적은 가게(1)를 찾아 다룸, 선점 시도는 되돌림. /notify → 웹 푸시(VAPID·aes128gcm 확인) 한 번');
+
+    // 받을 곳 빼기(작업기록 3.72): 바로 빠지지 않고 7일 대기. 그동안은 계속 받고, 가게 감시에 "변경 예정"으로 잡히고, 취소할 수 있다.
+    await asStore('removePushTarget', [1n, 0n]);
+    let slots = await reader.pushSlots(1);
+    assert.equal(slots.length, 1);
+    assert.ok(slots[0].removeAt > 0, '빼기 예정 시각');
+    assert.equal((await reader.pushTargets(1)).length, 1, '대기 중에는 계속 받는다');
+    let sec = (await reader.readStore(1)).security;
+    assert.ok(sec.changed.includes('새 주문 알림 받는 기기 빼기') && sec.pushRemovalAt === slots[0].removeAt && sec.pendingAt > 0);
+    await asStore('cancelLinks', [1n]);
+    slots = await reader.pushSlots(1);
+    assert.equal(slots[0].removeAt, 0, '취소하면 예정이 지워진다');
+    sec = (await reader.readStore(1)).security;
+    assert.ok(!sec.changed.includes('새 주문 알림 받는 기기 빼기') && sec.pushRemovalAt === 0);
+    console.log('· 알림 받는 기기 빼기: 7일 대기(그동안 계속 받음), 가게 감시에 변경 예정으로 보임, 취소하면 지워짐');
   }
 
   // 2. 검색 노출 파일

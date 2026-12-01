@@ -66,6 +66,14 @@ export function notifyNewOrder(notify, orderId, storeOrigin, fetchFn = fetch, br
   return ntfyPublish(notify, { title: brand?.name || '새 주문', message: `새 주문 #${orderId}`, click: `${storeOrigin}/store`, priority: 4, tags: ['bell'] }, fetchFn);
 }
 
+/** 가게 금고 잔액 부족 웹 푸시(작업기록 3.69). 종류만 보낸다. 문구와 여는 주소는 서비스 워커가 정한다. */
+export function pushVaultLow(targets, storeOrigin, fetchFn = fetch) {
+  return sendPushAll(targets, { kind: 'vault' }, { sub: storeOrigin, fetchFn });
+}
+
+/** 가게 금고가 "적다"의 기준(wei): 주문 약 30건분(주문 1건 약 0.00001 ETH, 작업기록 3.32 실측, 추정). */
+export const VAULT_LOW_WEI = 300_000_000_000_000n;
+
 /** 새 주문 웹 푸시(미러 함수가 /notify에서 보낸다). 주문 번호만 보낸다. */
 export function pushNewOrder(targets, orderId, storeOrigin, brand, fetchFn = fetch) {
   return sendPushAll(targets, { kind: 'order', orderId: Number(orderId) }, { sub: storeOrigin, fetchFn });

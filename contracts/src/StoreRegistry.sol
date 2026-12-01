@@ -60,9 +60,13 @@ contract StoreRegistry {
     mapping(uint64 => bytes32) public mirrorOf;
 
     /// 웹 푸시 받을 곳(작업기록 3.62): 가게 웹앱이 만든 구독(받는 주소, 암호화 키, 보내는 쪽 VAPID 키) JSON. 미러 함수가 새 주문·보안 알림을 보낸다.
-    /// 더하기만 바로 되고 빼기는 없다(최대 8개). 털린 키로 주인의 알림을 끊지 못하게 하려는 것이다. 도둑이 자기 기기를 더하면 알림을
-    /// 같이 받을 뿐이다(주문 내용은 봉인돼 있다). 공개 값이라 누구나 이 구독으로 알림을 보낼 수 있는 것은 공개 ntfy 주제와 같은 수준이다.
+    /// 더하기는 바로 되고, 빼기는 unfavorableDelay(7일) 뒤에 적용된다(2026-12-01 사용자 결정, 작업기록 3.72). 털린 키로 주인의 알림을
+    /// 바로 끊지 못하게 하려는 것이다. 빼기 예정은 보안 칸 변경처럼 공개되고 남은 받을 곳으로 보안 알림이 가며, cancelLinks로 함께 취소된다.
+    /// 도둑이 자기 기기를 더하면 알림을 같이 받을 뿐이다(주문 내용은 봉인돼 있다). 공개 값이라 누구나 이 구독으로 알림을 보낼 수 있는 것은
+    /// 공개 ntfy 주제와 같은 수준이다(VAPID 비밀키를 체인 밖에 두지 않기로 했다, 작업기록 3.71·3.72). 빠진 칸은 다음에 더할 때 다시 쓴다.
     mapping(uint64 => address[]) internal pushPtrs;
+    /// 받을 곳마다 빠지는 시각(0이면 빼기 예정 없음). 그 시각이 지나면 목록에서 빠진다.
+    mapping(uint64 => mapping(uint256 => uint64)) public pushRemoveAt;
     uint256 public constant MAX_PUSH_TARGETS = 8;
     uint256 public constant MAX_PUSH_TARGET_BYTES = 1024;
 
@@ -78,6 +82,7 @@ contract StoreRegistry {
     event PageHashSet(uint64 indexed storeId, bytes32 pageHash, uint64 effectiveAt);
     event MirrorClaimed(bytes32 indexed mirrorKey, uint64 indexed storeId);
     event PushTargetAdded(uint64 indexed storeId, uint256 index);
+    event PushTargetRemoval(uint64 indexed storeId, uint256 index, uint64 at);
 
     error NotStore();
     error UnknownStore();
@@ -138,11 +143,20 @@ contract StoreRegistry {
         emit MirrorClaimed(mirrorKey, storeId);
     }
 
-    /// 웹 푸시 받을 곳을 하나 더한다(바로 적용, 최대 MAX_PUSH_TARGETS개, 빼기 없음).
+    /// 웹 푸시 받을 곳을 하나 더한다(바로 적용, 최대 MAX_PUSH_TARGETS개). 이미 빠진 칸이 있으면 그 칸을 다시 쓴다.
     function addPushTarget(uint64 storeId, bytes calldata target) external onlyOwner(storeId) {
         address[] storage p = pushPtrs[storeId];
-        if (p.length >= MAX_PUSH_TARGETS) revert TooManyPushTargets();
         if (target.length == 0 || target.length > MAX_PUSH_TARGET_BYTES) revert BadPushTarget();
+        for (uint256 i; i < p.length; ++i) {
+            uint64 r = pushRemoveAt[storeId][i];
+            if (r != 0 && block.timestamp >= r) {
+                p[i] = SSTORE2.write(target);
+                pushRemoveAt[storeId][i] = 0;
+                emit PushTargetAdded(storeId, i);
+                return;
+            }
+        }
+        if (p.length >= MAX_PUSH_TARGETS) revert TooManyPushTargets();
         p.push(SSTORE2.write(target));
         emit PushTargetAdded(storeId, p.length - 1);
     }
@@ -161,7 +175,25 @@ contract StoreRegistry {
         emit LinksUpdated(storeId, l.pendingAt);
     }
 
-    /// 대기 중인 보안 칸 변경, 암호화 키 변경, 주문 페이지 빌드 해시 변경을 함께 취소한다. 키가 털려도 주인이 대기 기간 안에
+    /// 웹 푸시 받을 곳 index를 unfavorableDelay 뒤에 뺀다(작업기록 3.72). 이미 빠졌거나 빼기 예정이면 아무 일도 하지 않는다.
+    function removePushTarget(uint64 storeId, uint256 index) external onlyOwner(storeId) {
+        if (index >= pushPtrs[storeId].length) revert BadPushTarget();
+        if (pushRemoveAt[storeId][index] != 0) return;
+        uint64 at = uint64(block.timestamp) + bounds.unfavorableDelay;
+        pushRemoveAt[storeId][index] = at;
+        emit PushTargetRemoval(storeId, index, at);
+    }
+
+    /// 아직 적용되지 않은 받을 곳 빼기 가운데 가장 이른 시각(0이면 없음). 가게 웹앱·손님 화면·감시가 "바뀔 예정"으로 보인다.
+    function pushRemovalPendingAt(uint64 storeId) public view returns (uint64 at) {
+        uint256 n = pushPtrs[storeId].length;
+        for (uint256 i; i < n; ++i) {
+            uint64 r = pushRemoveAt[storeId][i];
+            if (r > block.timestamp && (at == 0 || r < at)) at = r;
+        }
+    }
+
+    /// 대기 중인 보안 칸 변경, 암호화 키 변경, 주문 페이지 빌드 해시 변경, 받을 곳 빼기를 함께 취소한다. 키가 털려도 주인이 대기 기간 안에
     /// 취소하면 손님은 원래 주소·결제 링크로 가고, 주문 내용은 원래 키로 봉인되며, 약속한 페이지 버전도 그대로다.
     function cancelLinks(uint64 storeId) external onlyOwner(storeId) {
         Links storage l = links[storeId];
@@ -171,6 +203,13 @@ contract StoreRegistry {
         PageHash storage h = pageHashes[storeId];
         _settlePageHash(h);
         bool any = l.pendingAt != 0 || s.encKeyAt != 0 || h.pendingAt != 0;
+        uint256 n = pushPtrs[storeId].length;
+        for (uint256 i; i < n; ++i) {
+            if (pushRemoveAt[storeId][i] > block.timestamp) {
+                pushRemoveAt[storeId][i] = 0;
+                any = true;
+            }
+        }
         l.pendingPtr = address(0);
         l.pendingAt = 0;
         s.pendingEncKey = bytes32(0);
@@ -345,13 +384,32 @@ contract StoreRegistry {
         return SSTORE2.read(stores[storeId].menuPtr);
     }
 
-    /// 웹 푸시 받을 곳 목록(더한 순서).
+    /// 웹 푸시 받을 곳 목록(더한 순서, 빠진 칸은 뺀다). 빼기 예정인 칸은 적용 시각까지 남는다.
     function pushTargetsOf(uint64 storeId) external view returns (bytes[] memory out) {
         address[] storage p = pushPtrs[storeId];
-        out = new bytes[](p.length);
+        uint256 live;
+        for (uint256 i; i < p.length; ++i) if (!_pushRemoved(storeId, i)) ++live;
+        out = new bytes[](live);
+        uint256 k;
         for (uint256 i; i < p.length; ++i) {
-            out[i] = SSTORE2.read(p[i]);
+            if (!_pushRemoved(storeId, i)) out[k++] = SSTORE2.read(p[i]);
         }
+    }
+
+    /// 칸별 상태(가게 웹앱 관리용): 모든 칸의 내용과 빠지는 시각(0이면 예정 없음, 지났으면 빠진 칸).
+    function pushSlotsOf(uint64 storeId) external view returns (bytes[] memory targets, uint64[] memory removeAt) {
+        address[] storage p = pushPtrs[storeId];
+        targets = new bytes[](p.length);
+        removeAt = new uint64[](p.length);
+        for (uint256 i; i < p.length; ++i) {
+            targets[i] = SSTORE2.read(p[i]);
+            removeAt[i] = pushRemoveAt[storeId][i];
+        }
+    }
+
+    function _pushRemoved(uint64 storeId, uint256 i) private view returns (bool) {
+        uint64 r = pushRemoveAt[storeId][i];
+        return r != 0 && block.timestamp >= r;
     }
 
     /// 이 계정이 등록한 가게 번호들. 소유 계정을 옮기는 함수가 없어 목록은 늘기만 한다.

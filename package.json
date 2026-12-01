@@ -17,12 +17,13 @@
     "mvp:browser-store": "node scripts/mvp-browser-store.mjs",
     "mvp:agent": "node scripts/mvp-agent.mjs",
     "mvp:mirror": "node scripts/mvp-mirror.mjs",
+    "mvp:near": "node scripts/mvp-near.mjs",
     "mirror:build": "node scripts/build-mirror.mjs",
     "site:check": "node site/bot-check.mjs",
     "guide:verify": "node site/verify-guide.mjs",
     "mvp:card": "node scripts/mvp-card.mjs",
     "page:verify": "node site/verify-page.mjs",
-    "mvp:test": "node scripts/forge.mjs test && node scripts/mvp-e2e.mjs && node scripts/mvp-browser.mjs && node scripts/mvp-browser-store.mjs && node scripts/mvp-agent.mjs && node scripts/mvp-card.mjs && node scripts/mvp-mirror.mjs",
+    "mvp:test": "node scripts/forge.mjs test && node scripts/mvp-e2e.mjs && node scripts/mvp-browser.mjs && node scripts/mvp-browser-store.mjs && node scripts/mvp-agent.mjs && node scripts/mvp-card.mjs && node scripts/mvp-mirror.mjs && node scripts/mvp-near.mjs",
     "guide:build": "node site/build.mjs --guide-only"
   },
   "devDependencies": {

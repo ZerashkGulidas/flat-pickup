@@ -399,6 +399,11 @@ contract OrderEscrow {
 
     // ---------- 읽기 ----------
 
+    /// 주문의 가게번호(없는 주문은 0). 가게 금고가 "이 주문에 대한 호출을 어느 금고가 낼지" 확인할 때 쓴다(작업기록 3.69).
+    function storeOfOrder(uint64 orderId) external view returns (uint64) {
+        return orders[orderId].storeId;
+    }
+
     function getOrder(uint64 orderId) external view returns (Order memory) {
         return orders[orderId];
     }
