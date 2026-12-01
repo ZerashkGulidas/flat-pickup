@@ -174,6 +174,10 @@ export default {
   async fetch(request, env, exec) {
     const url = new URL(request.url);
     if (url.pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) return homeRoute(request, env);
+    // 주문 페이지 껍데기 원본(/index.html)은 리다이렉트 없이 그대로 낸다. Pages는 /index.html을 /로 돌려보내는데(308),
+    // /는 위의 미러 첫 화면이라 페이지 버전 다시 계산(손님 화면 확인 항목, verify-page, 손님 AI)이 다른 파일을 받게 된다(2026-12-01 리허설에서 발견).
+    // _worker.js는 페이지 빌드 목록에 없어 이 줄을 더해도 가게가 체인에 약속한 페이지 버전은 그대로다.
+    if (url.pathname === '/index.html' && (request.method === 'GET' || request.method === 'HEAD')) return env.ASSETS.fetch(new URL('/', url));
     if (url.pathname === '/notify') {
       if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: { allow: 'POST' } });
       return notifyRoute(request, env, exec);
