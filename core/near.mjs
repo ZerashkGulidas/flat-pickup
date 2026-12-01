@@ -155,42 +155,43 @@ export const decode = {
   },
 };
 
-/** JSON-RPC eth_call 여러 개를 묶어 보낸다. RPC가 묶음을 거부하거나 실패하면 다음 RPC로, 그래도 안 되면 하나씩 보낸다. */
-export async function ethCalls(rpcs, to, datas, { fetchFn = globalThis.fetch, chunk = 20 } = {}) {
+/**
+ * JSON-RPC eth_call 여러 개를 묶어 보낸다(작업기록 3.75).
+ * - 되돌림(revert)만 "값 없음"(null)이다. 그 밖의 오류(공개 RPC의 초당 요청 한도 등, 묶음 안의 일부 호출에만 오기도 한다)는
+ *   잠시 쉬고 다음 RPC로 그 호출만 다시 보낸다. 끝내 못 읽으면 오류를 낸다. 가게를 조용히 빼지 않는다.
+ * - RPC가 묶음 요청 자체를 거부하면(HTTP 오류, 배열이 아닌 응답) 하나씩 보낸다.
+ */
+export async function ethCalls(rpcs, to, datas, { fetchFn = globalThis.fetch, chunk = 10, tries = 5, pause = 1000 } = {}) {
   const out = new Array(datas.length);
-  for (let s = 0; s < datas.length; s += chunk) {
-    const part = datas.slice(s, s + chunk);
-    const body = part.map((data, i) => ({ jsonrpc: '2.0', id: s + i, method: 'eth_call', params: [{ to, data }, 'latest'] }));
-    let done = false;
-    let lastErr;
-    for (const rpc of rpcs) {
+  const isRevert = (e) => e && (e.code === 3 || /revert/i.test(String(e.message || '')));
+  let pending = datas.map((_, i) => i);
+  let single = false;
+  let lastErr;
+  for (let attempt = 0; attempt < tries && pending.length; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, pause * attempt));
+    const rpc = rpcs[attempt % rpcs.length];
+    const failed = [];
+    const size = single ? 1 : chunk;
+    for (let s = 0; s < pending.length; s += size) {
+      const ids = pending.slice(s, s + size);
+      const reqs = ids.map((i) => ({ jsonrpc: '2.0', id: i, method: 'eth_call', params: [{ to, data: datas[i] }, 'latest'] }));
       try {
-        const r = await fetchFn(rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
-        if (!r.ok) throw new Error(`RPC ${r.status}`);
-        const res = await r.json();
-        if (!Array.isArray(res)) throw new Error('묶음 응답이 아님');
-        for (const x of res) out[x.id] = x.error ? null : x.result;
-        if (part.some((_, i) => out[s + i] === undefined)) throw new Error('빠진 응답');
-        done = true;
-        break;
-      } catch (e) { lastErr = e; }
-    }
-    if (!done) {
-      for (let i = 0; i < part.length; i++) {
-        let got = false;
-        for (const rpc of rpcs) {
-          try {
-            const r = await fetchFn(rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body[i]) });
-            const x = await r.json();
-            out[s + i] = x.error ? null : x.result;
-            got = true;
-            break;
-          } catch (e) { lastErr = e; }
+        const r = await fetchFn(rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(single ? reqs[0] : reqs) });
+        const res = r.ok ? await r.json().catch(() => null) : null;
+        if (!single && !Array.isArray(res)) { single = true; throw new Error(`RPC가 묶음 요청을 받지 않음(${r.status})`); }
+        if (!res) throw new Error(`RPC ${r.status}`);
+        const got = new Map((Array.isArray(res) ? res : [res]).map((x) => [x.id, x]));
+        for (const i of ids) {
+          const x = got.get(i);
+          if (x && !x.error) out[i] = x.result;
+          else if (x && isRevert(x.error)) out[i] = null;
+          else { failed.push(i); lastErr = new Error(x?.error?.message || '빠진 응답'); }
         }
-        if (!got) throw new Error(`체인을 읽지 못했습니다(${lastErr?.message || '연결 실패'})`);
-      }
+      } catch (e) { lastErr = e; failed.push(...ids); }
     }
+    pending = failed;
   }
+  if (pending.length) throw new Error(`체인을 읽지 못했습니다(${lastErr?.message || '연결 실패'})`);
   return out;
 }
 

@@ -74,6 +74,16 @@
         "skill/flat-pickup/SKILL.md": "67f0a5e79b332c1c9f48cd9a960cf25ac5ea962fb5cc5caaeb76c8baa47e34f3",
         "skill/flat-pickup/near.mjs": "4ab21626516412d582e3331dff8f77f2a6adb03404fc51bd976bf6df8313cd8e"
       }
+    },
+    {
+      "date": "2026-12-01",
+      "chainId": 84532,
+      "registry": "0x0132f15b144abfe42704b156526739141e5d6c83",
+      "files": {
+        "instructions.txt": "3bd33e72fe3e6f646795dba1ea3a409f5c9138b3e4e003e875a89a7258bac12c",
+        "skill/flat-pickup/SKILL.md": "67f0a5e79b332c1c9f48cd9a960cf25ac5ea962fb5cc5caaeb76c8baa47e34f3",
+        "skill/flat-pickup/near.mjs": "a59164eb2c6428e306d249c9c322e54f92432031599dcc6311504e28919fbab2"
+      }
     }
   ]
 }

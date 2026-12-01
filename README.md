@@ -59,7 +59,7 @@ Flat Pickup is an open-source, zero-commission protocol that lets Korean restaur
 | ZeroAccountFactory | `0xef8acf2837bddd0f740c657ec8b2e78f2796dc91` |
 | StoreVault(가게 금고) | `0xf7999b0d1734ddccb547ea90d4f84c2cb93ef33d` |
 | EntryPoint v0.8 | `0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108` |
-| 미러 묶음 | [release/flat-pickup-mirror.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip), 주문 페이지 빌드 해시 `0x82961b58d91267987b5f52300d0156fe45b68f6a5a09f02fa3435fe35f85142e` |
+| 미러 묶음 | [release/flat-pickup-mirror.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip), 주문 페이지 빌드 해시 `0x82961b58d91267987b5f52300d0156fe45b68f6a5a09f02fa3435fe35f85142e`(앞 판 묶음 그대로. 가게가 약속한 페이지 버전을 바꾸지 않으려고 이번에는 묶음을 새로 만들지 않았다. 지금 소스로 빌드한 해시는 다를 수 있다) |
 | 가게 감시 Worker 묶음 | [release/flat-pickup-watch.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-watch.zip) |
 | 손님 지침 지문 | [site/guide-fingerprints.json](https://github.com/ZerashkGulidas/flat-pickup/blob/main/site/guide-fingerprints.json), 각 가게 미러의 `/guide-fingerprints.json` |
 

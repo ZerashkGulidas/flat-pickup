@@ -138,7 +138,22 @@ try {
   assert.deepEqual(paged.map((x) => x.storeId), list.map((x) => x.storeId));
   assert.ok(batches > 0 && singles > 0);
   await assert.rejects(ethCalls(['http://127.0.0.1:9'], info.registry, [encode.getStore(1)]), /체인을 읽지 못했습니다/);
-  log('칸 나눠 읽기, 묶음 요청 거부 RPC에서 하나씩, 모든 RPC 실패 시 오류');
+  // 공개 RPC의 초당 한도(작업기록 3.75): 묶음 안 일부 호출에만 오류(-32007)가 와도 가게를 빼지 않고 다시 읽는다. 되돌림만 "값 없음"이다.
+  let limited = 0;
+  const rateLimited = async (url, init) => {
+    const body = JSON.parse(init.body);
+    const r = await fetch(url, init);
+    if (!Array.isArray(body)) return r;
+    const res = await r.json();
+    return Response.json(res.map((x, k) => (k % 2 === 0 && limited++ < 6 ? { jsonrpc: '2.0', id: x.id, error: { code: -32007, message: '25/second request limit reached' } } : x)));
+  };
+  const flaky = await findNearby({ rpcs: [info.rpc], registry: info.registry, ...songdo, fetchFn: rateLimited });
+  assert.deepEqual(flaky.map((x) => x.storeId), list.map((x) => x.storeId), '한도 오류가 섞여도 같은 목록');
+  assert.ok(limited >= 6);
+  const [ok1, missing] = await ethCalls([info.rpc], info.registry, [encode.getStore(near1.storeId), encode.getStore(999)], { pause: 10 });
+  assert.ok(ok1 && missing === null, '없는 가게(되돌림)만 값 없음');
+  await assert.rejects(ethCalls([info.rpc], info.registry, [encode.getStore(1)], { pause: 10, fetchFn: async () => Response.json([{ jsonrpc: '2.0', id: 0, error: { code: -32007, message: 'limit' } }]) }), /체인을 읽지 못했습니다\(limit\)/, '끝내 한도 오류면 빼지 않고 오류');
+  log('칸 나눠 읽기, 묶음 요청 거부 RPC에서 하나씩, 한도 오류는 다시 읽기(가게를 빼지 않음), 되돌림만 값 없음, 끝내 실패하면 오류');
 
   // 손님 지침에 동봉한 near.mjs(작업기록 3.73): 정품 레지스트리가 박힌 단독 파일. 명령을 실행할 수 있는 AI가 그대로 돌린다.
   const files = guideFiles({ keyword: '시험', skillName: 'near-test', tagline: '시험', chainId: 31337, registry: info.registry, network: 'local', rpcs: [info.rpc] });
