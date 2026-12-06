@@ -1,0 +1,1718 @@
+[
+ {
+  "type": "constructor",
+  "inputs": [
+   {
+    "name": "b",
+    "type": "tuple",
+    "internalType": "struct Bounds",
+    "components": [
+     {
+      "name": "acceptWindowMin",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "acceptWindowMax",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "prepTimeMax",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "readyGraceMin",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "readyGraceMax",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "pickupWindowMin",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "pickupWindowMax",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "disputeWindowMin",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "disputeWindowMax",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "cookFeeBpsMax",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "noShowFeeBpsMax",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "bondBpsMin",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "bondBpsMax",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "maxDaysAheadMax",
+      "type": "uint8",
+      "internalType": "uint8"
+     },
+     {
+      "name": "unfavorableDelay",
+      "type": "uint32",
+      "internalType": "uint32"
+     }
+    ]
+   }
+  ],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "MAX_PUSH_TARGETS",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "MAX_PUSH_TARGET_BYTES",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "addPushTarget",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "target",
+    "type": "bytes",
+    "internalType": "bytes"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "cancelLinks",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "claimMirror",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "mirrorKey",
+    "type": "bytes32",
+    "internalType": "bytes32"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "encKeyOf",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "active",
+    "type": "bytes32",
+    "internalType": "bytes32"
+   },
+   {
+    "name": "pending",
+    "type": "bytes32",
+    "internalType": "bytes32"
+   },
+   {
+    "name": "pendingAt",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "getBounds",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "tuple",
+    "internalType": "struct Bounds",
+    "components": [
+     {
+      "name": "acceptWindowMin",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "acceptWindowMax",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "prepTimeMax",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "readyGraceMin",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "readyGraceMax",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "pickupWindowMin",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "pickupWindowMax",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "disputeWindowMin",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "disputeWindowMax",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "cookFeeBpsMax",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "noShowFeeBpsMax",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "bondBpsMin",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "bondBpsMax",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "maxDaysAheadMax",
+      "type": "uint8",
+      "internalType": "uint8"
+     },
+     {
+      "name": "unfavorableDelay",
+      "type": "uint32",
+      "internalType": "uint32"
+     }
+    ]
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "getStore",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "owner",
+    "type": "address",
+    "internalType": "address"
+   },
+   {
+    "name": "menuVersion",
+    "type": "uint32",
+    "internalType": "uint32"
+   },
+   {
+    "name": "region",
+    "type": "uint32",
+    "internalType": "uint32"
+   },
+   {
+    "name": "active",
+    "type": "bool",
+    "internalType": "bool"
+   },
+   {
+    "name": "encPubKey",
+    "type": "bytes32",
+    "internalType": "bytes32"
+   },
+   {
+    "name": "p",
+    "type": "tuple",
+    "internalType": "struct Params",
+    "components": [
+     {
+      "name": "acceptWindow",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "prepTime",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "readyGrace",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "pickupWindow",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "disputeWindow",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "cookFeeBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "noShowFeeBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "bondBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "payments",
+      "type": "uint8",
+      "internalType": "uint8"
+     },
+     {
+      "name": "firstPrepaidOnly",
+      "type": "bool",
+      "internalType": "bool"
+     },
+     {
+      "name": "maxDaysAhead",
+      "type": "uint8",
+      "internalType": "uint8"
+     },
+     {
+      "name": "arbitrator",
+      "type": "address",
+      "internalType": "address"
+     }
+    ]
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "isActive",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "bool",
+    "internalType": "bool"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "linksOf",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "active",
+    "type": "bytes",
+    "internalType": "bytes"
+   },
+   {
+    "name": "pending",
+    "type": "bytes",
+    "internalType": "bytes"
+   },
+   {
+    "name": "pendingAt",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "menuBody",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "bytes",
+    "internalType": "bytes"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "menuVersionOf",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint32",
+    "internalType": "uint32"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "mirrorOf",
+  "inputs": [
+   {
+    "name": "",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "bytes32",
+    "internalType": "bytes32"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "optPriceOf",
+  "inputs": [
+   {
+    "name": "",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "",
+    "type": "uint32",
+    "internalType": "uint32"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint128",
+    "internalType": "uint128"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "ownerOf",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "pageHashOf",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "current",
+    "type": "bytes32",
+    "internalType": "bytes32"
+   },
+   {
+    "name": "pending",
+    "type": "bytes32",
+    "internalType": "bytes32"
+   },
+   {
+    "name": "pendingAt",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "since",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "paramsOf",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "tuple",
+    "internalType": "struct Params",
+    "components": [
+     {
+      "name": "acceptWindow",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "prepTime",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "readyGrace",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "pickupWindow",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "disputeWindow",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "cookFeeBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "noShowFeeBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "bondBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "payments",
+      "type": "uint8",
+      "internalType": "uint8"
+     },
+     {
+      "name": "firstPrepaidOnly",
+      "type": "bool",
+      "internalType": "bool"
+     },
+     {
+      "name": "maxDaysAhead",
+      "type": "uint8",
+      "internalType": "uint8"
+     },
+     {
+      "name": "arbitrator",
+      "type": "address",
+      "internalType": "address"
+     }
+    ]
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "priceOf",
+  "inputs": [
+   {
+    "name": "",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "",
+    "type": "uint32",
+    "internalType": "uint32"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint128",
+    "internalType": "uint128"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "pushRemovalPendingAt",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "at",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "pushRemoveAt",
+  "inputs": [
+   {
+    "name": "",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "pushSlotsOf",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "targets",
+    "type": "bytes[]",
+    "internalType": "bytes[]"
+   },
+   {
+    "name": "removeAt",
+    "type": "uint64[]",
+    "internalType": "uint64[]"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "pushTargetsOf",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "out",
+    "type": "bytes[]",
+    "internalType": "bytes[]"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "register",
+  "inputs": [
+   {
+    "name": "body",
+    "type": "bytes",
+    "internalType": "bytes"
+   },
+   {
+    "name": "items",
+    "type": "tuple[]",
+    "internalType": "struct ItemPrice[]",
+    "components": [
+     {
+      "name": "id",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "price",
+      "type": "uint128",
+      "internalType": "uint128"
+     }
+    ]
+   },
+   {
+    "name": "opts",
+    "type": "tuple[]",
+    "internalType": "struct ItemPrice[]",
+    "components": [
+     {
+      "name": "id",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "price",
+      "type": "uint128",
+      "internalType": "uint128"
+     }
+    ]
+   },
+   {
+    "name": "region",
+    "type": "uint32",
+    "internalType": "uint32"
+   },
+   {
+    "name": "encPubKey",
+    "type": "bytes32",
+    "internalType": "bytes32"
+   },
+   {
+    "name": "p",
+    "type": "tuple",
+    "internalType": "struct Params",
+    "components": [
+     {
+      "name": "acceptWindow",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "prepTime",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "readyGrace",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "pickupWindow",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "disputeWindow",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "cookFeeBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "noShowFeeBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "bondBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "payments",
+      "type": "uint8",
+      "internalType": "uint8"
+     },
+     {
+      "name": "firstPrepaidOnly",
+      "type": "bool",
+      "internalType": "bool"
+     },
+     {
+      "name": "maxDaysAhead",
+      "type": "uint8",
+      "internalType": "uint8"
+     },
+     {
+      "name": "arbitrator",
+      "type": "address",
+      "internalType": "address"
+     }
+    ]
+   }
+  ],
+  "outputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "registerWithLinks",
+  "inputs": [
+   {
+    "name": "body",
+    "type": "bytes",
+    "internalType": "bytes"
+   },
+   {
+    "name": "items",
+    "type": "tuple[]",
+    "internalType": "struct ItemPrice[]",
+    "components": [
+     {
+      "name": "id",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "price",
+      "type": "uint128",
+      "internalType": "uint128"
+     }
+    ]
+   },
+   {
+    "name": "opts",
+    "type": "tuple[]",
+    "internalType": "struct ItemPrice[]",
+    "components": [
+     {
+      "name": "id",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "price",
+      "type": "uint128",
+      "internalType": "uint128"
+     }
+    ]
+   },
+   {
+    "name": "region",
+    "type": "uint32",
+    "internalType": "uint32"
+   },
+   {
+    "name": "encPubKey",
+    "type": "bytes32",
+    "internalType": "bytes32"
+   },
+   {
+    "name": "p",
+    "type": "tuple",
+    "internalType": "struct Params",
+    "components": [
+     {
+      "name": "acceptWindow",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "prepTime",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "readyGrace",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "pickupWindow",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "disputeWindow",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "cookFeeBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "noShowFeeBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "bondBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "payments",
+      "type": "uint8",
+      "internalType": "uint8"
+     },
+     {
+      "name": "firstPrepaidOnly",
+      "type": "bool",
+      "internalType": "bool"
+     },
+     {
+      "name": "maxDaysAhead",
+      "type": "uint8",
+      "internalType": "uint8"
+     },
+     {
+      "name": "arbitrator",
+      "type": "address",
+      "internalType": "address"
+     }
+    ]
+   },
+   {
+    "name": "linksBody",
+    "type": "bytes",
+    "internalType": "bytes"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "removePushTarget",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "index",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "setActive",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "value",
+    "type": "bool",
+    "internalType": "bool"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "setEncKey",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "key",
+    "type": "bytes32",
+    "internalType": "bytes32"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "setLinks",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "body",
+    "type": "bytes",
+    "internalType": "bytes"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "setPageHash",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "hash",
+    "type": "bytes32",
+    "internalType": "bytes32"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "setPrices",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "items",
+    "type": "tuple[]",
+    "internalType": "struct ItemPrice[]",
+    "components": [
+     {
+      "name": "id",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "price",
+      "type": "uint128",
+      "internalType": "uint128"
+     }
+    ]
+   },
+   {
+    "name": "opts",
+    "type": "tuple[]",
+    "internalType": "struct ItemPrice[]",
+    "components": [
+     {
+      "name": "id",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "price",
+      "type": "uint128",
+      "internalType": "uint128"
+     }
+    ]
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "setSoldOut",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "itemIds",
+    "type": "uint32[]",
+    "internalType": "uint32[]"
+   },
+   {
+    "name": "value",
+    "type": "bool",
+    "internalType": "bool"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "soldOut",
+  "inputs": [
+   {
+    "name": "",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "",
+    "type": "uint32",
+    "internalType": "uint32"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "bool",
+    "internalType": "bool"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "storeByMirror",
+  "inputs": [
+   {
+    "name": "",
+    "type": "bytes32",
+    "internalType": "bytes32"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "storeCount",
+  "inputs": [],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "storesByRegion",
+  "inputs": [
+   {
+    "name": "region",
+    "type": "uint32",
+    "internalType": "uint32"
+   },
+   {
+    "name": "offset",
+    "type": "uint256",
+    "internalType": "uint256"
+   },
+   {
+    "name": "limit",
+    "type": "uint256",
+    "internalType": "uint256"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "out",
+    "type": "uint64[]",
+    "internalType": "uint64[]"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "storesOf",
+  "inputs": [
+   {
+    "name": "owner",
+    "type": "address",
+    "internalType": "address"
+   }
+  ],
+  "outputs": [
+   {
+    "name": "",
+    "type": "uint64[]",
+    "internalType": "uint64[]"
+   }
+  ],
+  "stateMutability": "view"
+ },
+ {
+  "type": "function",
+  "name": "updateMenu",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "body",
+    "type": "bytes",
+    "internalType": "bytes"
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "function",
+  "name": "updateParams",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   },
+   {
+    "name": "p",
+    "type": "tuple",
+    "internalType": "struct Params",
+    "components": [
+     {
+      "name": "acceptWindow",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "prepTime",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "readyGrace",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "pickupWindow",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "disputeWindow",
+      "type": "uint32",
+      "internalType": "uint32"
+     },
+     {
+      "name": "cookFeeBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "noShowFeeBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "bondBps",
+      "type": "uint16",
+      "internalType": "uint16"
+     },
+     {
+      "name": "payments",
+      "type": "uint8",
+      "internalType": "uint8"
+     },
+     {
+      "name": "firstPrepaidOnly",
+      "type": "bool",
+      "internalType": "bool"
+     },
+     {
+      "name": "maxDaysAhead",
+      "type": "uint8",
+      "internalType": "uint8"
+     },
+     {
+      "name": "arbitrator",
+      "type": "address",
+      "internalType": "address"
+     }
+    ]
+   }
+  ],
+  "outputs": [],
+  "stateMutability": "nonpayable"
+ },
+ {
+  "type": "event",
+  "name": "ActiveSet",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "indexed": true,
+    "internalType": "uint64"
+   },
+   {
+    "name": "active",
+    "type": "bool",
+    "indexed": false,
+    "internalType": "bool"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "EncKeyPending",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "indexed": true,
+    "internalType": "uint64"
+   },
+   {
+    "name": "encPubKey",
+    "type": "bytes32",
+    "indexed": false,
+    "internalType": "bytes32"
+   },
+   {
+    "name": "effectiveAt",
+    "type": "uint64",
+    "indexed": false,
+    "internalType": "uint64"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "EncKeySet",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "indexed": true,
+    "internalType": "uint64"
+   },
+   {
+    "name": "encPubKey",
+    "type": "bytes32",
+    "indexed": false,
+    "internalType": "bytes32"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "LinksCancelled",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "indexed": true,
+    "internalType": "uint64"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "LinksUpdated",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "indexed": true,
+    "internalType": "uint64"
+   },
+   {
+    "name": "effectiveAt",
+    "type": "uint64",
+    "indexed": false,
+    "internalType": "uint64"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "MenuUpdated",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "indexed": true,
+    "internalType": "uint64"
+   },
+   {
+    "name": "menuVersion",
+    "type": "uint32",
+    "indexed": false,
+    "internalType": "uint32"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "MirrorClaimed",
+  "inputs": [
+   {
+    "name": "mirrorKey",
+    "type": "bytes32",
+    "indexed": true,
+    "internalType": "bytes32"
+   },
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "indexed": true,
+    "internalType": "uint64"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "PageHashSet",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "indexed": true,
+    "internalType": "uint64"
+   },
+   {
+    "name": "pageHash",
+    "type": "bytes32",
+    "indexed": false,
+    "internalType": "bytes32"
+   },
+   {
+    "name": "effectiveAt",
+    "type": "uint64",
+    "indexed": false,
+    "internalType": "uint64"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "ParamsUpdated",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "indexed": true,
+    "internalType": "uint64"
+   },
+   {
+    "name": "effectiveAt",
+    "type": "uint64",
+    "indexed": false,
+    "internalType": "uint64"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "PushTargetAdded",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "indexed": true,
+    "internalType": "uint64"
+   },
+   {
+    "name": "index",
+    "type": "uint256",
+    "indexed": false,
+    "internalType": "uint256"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "PushTargetRemoval",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "indexed": true,
+    "internalType": "uint64"
+   },
+   {
+    "name": "index",
+    "type": "uint256",
+    "indexed": false,
+    "internalType": "uint256"
+   },
+   {
+    "name": "at",
+    "type": "uint64",
+    "indexed": false,
+    "internalType": "uint64"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "SoldOutSet",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "indexed": true,
+    "internalType": "uint64"
+   },
+   {
+    "name": "itemIds",
+    "type": "uint32[]",
+    "indexed": false,
+    "internalType": "uint32[]"
+   },
+   {
+    "name": "soldOut",
+    "type": "bool",
+    "indexed": false,
+    "internalType": "bool"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "event",
+  "name": "StoreRegistered",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "indexed": true,
+    "internalType": "uint64"
+   },
+   {
+    "name": "owner",
+    "type": "address",
+    "indexed": true,
+    "internalType": "address"
+   },
+   {
+    "name": "region",
+    "type": "uint32",
+    "indexed": true,
+    "internalType": "uint32"
+   }
+  ],
+  "anonymous": false
+ },
+ {
+  "type": "error",
+  "name": "BadPushTarget",
+  "inputs": []
+ },
+ {
+  "type": "error",
+  "name": "MirrorAlreadyClaimed",
+  "inputs": []
+ },
+ {
+  "type": "error",
+  "name": "MirrorTaken",
+  "inputs": [
+   {
+    "name": "storeId",
+    "type": "uint64",
+    "internalType": "uint64"
+   }
+  ]
+ },
+ {
+  "type": "error",
+  "name": "NoPayment",
+  "inputs": []
+ },
+ {
+  "type": "error",
+  "name": "NotStore",
+  "inputs": []
+ },
+ {
+  "type": "error",
+  "name": "OutOfBounds",
+  "inputs": [
+   {
+    "name": "field",
+    "type": "uint8",
+    "internalType": "uint8"
+   }
+  ]
+ },
+ {
+  "type": "error",
+  "name": "TooManyPushTargets",
+  "inputs": []
+ },
+ {
+  "type": "error",
+  "name": "UnknownStore",
+  "inputs": []
+ },
+ {
+  "type": "error",
+  "name": "WriteFailed",
+  "inputs": []
+ }
+]

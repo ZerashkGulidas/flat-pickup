@@ -190,17 +190,18 @@ contract OrderEscrow {
         o.payment = a.payment;
         o.status = a.payment == Payment.Token ? Status.Paid : Status.Placed;
         o.firstRelation = relation[a.storeId][msg.sender] == 0;
-        o.foodAmount = a.foodAmount;
         o.orderHash = a.orderHash;
         o.codeHash = a.codeHash;
         o.menuVersion = a.menuVersion;
         o.placedAt = uint64(block.timestamp);
         o.placedBlock = uint64(block.number);
         o.pickupAt = a.pickupAt;
-        o.snap = p;
+        _snapshot(o.snap, p);
         storeOrders[a.storeId].push(orderId);
         customerOrders[msg.sender].push(orderId);
         if (a.payment == Payment.Token) {
+            // 토큰 주문만 금액 칸을 쓴다(그 밖은 _checkPlace가 0을 강제). 빈 칸에 0을 다시 쓰는 가스를 아낀다(작업기록 3.95)
+            o.foodAmount = a.foodAmount;
             o.execDeposit = execDeposit;
             uint256 amount = uint256(a.foodAmount) + execDeposit;
             totalLocked += amount;
@@ -208,6 +209,27 @@ contract OrderEscrow {
             _pull(msg.sender, amount);
         }
         emit OrderPlaced(orderId, a.storeId, msg.sender, a.payment, a.pickupAt, a.sealedContent);
+    }
+
+    /// 주문 때 운영 값을 주문에 고정한다(Order.snap). 중재자(확장)가 없으면 그 칸(둘째 슬롯)을 쓰지 않고, 첫 슬롯(중재자 뺀 29바이트)은
+    /// 한 번에 쓴다. 필드를 하나씩 복사하거나 빈 칸에 0을 다시 쓰는 가스를 아낀다(placeOrder 중앙값 약 7.8천 가스, 작업기록 3.95).
+    /// 필드 순서·폭은 Types.sol Params와 같아야 한다. 시험: OrderEscrow.t.sol test_snapshot_allFields.
+    function _snapshot(Params storage s, Params memory p) private {
+        assembly ("memory-safe") {
+            let w := and(mload(p), 0xffffffff) // acceptWindow
+            w := or(w, shl(32, and(mload(add(p, 0x20)), 0xffffffff))) // prepTime
+            w := or(w, shl(64, and(mload(add(p, 0x40)), 0xffffffff))) // readyGrace
+            w := or(w, shl(96, and(mload(add(p, 0x60)), 0xffffffff))) // pickupWindow
+            w := or(w, shl(128, and(mload(add(p, 0x80)), 0xffffffff))) // disputeWindow
+            w := or(w, shl(160, and(mload(add(p, 0xa0)), 0xffff))) // cookFeeBps
+            w := or(w, shl(176, and(mload(add(p, 0xc0)), 0xffff))) // noShowFeeBps
+            w := or(w, shl(192, and(mload(add(p, 0xe0)), 0xffff))) // bondBps
+            w := or(w, shl(208, and(mload(add(p, 0x100)), 0xff))) // payments
+            w := or(w, shl(216, iszero(iszero(mload(add(p, 0x120)))))) // firstPrepaidOnly
+            w := or(w, shl(224, and(mload(add(p, 0x140)), 0xff))) // maxDaysAhead
+            sstore(s.slot, w)
+        }
+        if (p.arbitrator != address(0)) s.arbitrator = p.arbitrator;
     }
 
     function _checkPlace(PlaceArgs calldata a) private view returns (Params memory p) {

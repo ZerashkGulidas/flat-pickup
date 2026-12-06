@@ -16,12 +16,13 @@ export function ntfyTarget(notify) {
   return { server, topic };
 }
 
-/** ntfy에 JSON으로 게시한다. 실패해도 던지지 않는다(알림은 보조 수단이다). */
-export async function ntfyPublish(notify, { title, message, click, priority, tags }, fetchFn = fetch) {
+/** ntfy에 JSON으로 게시한다. 실패해도 던지지 않는다(알림은 보조 수단이다).
+ *  keepalive: 브라우저에서 보낸 직후 다른 화면으로 넘어가도 요청이 끊기지 않게 한다(새 주문 알림, 작업기록 3.98). Workers에서는 쓰지 않는다. */
+export async function ntfyPublish(notify, { title, message, click, priority, tags }, fetchFn = fetch, { keepalive = false } = {}) {
   const t = ntfyTarget(notify);
   if (!t) return false;
   try {
-    const r = await fetchFn(`${t.server}/`, { method: 'POST', body: JSON.stringify({ topic: t.topic, title, message, click, priority, tags }) });
+    const r = await fetchFn(`${t.server}/`, { method: 'POST', body: JSON.stringify({ topic: t.topic, title, message, click, priority, tags }), ...(keepalive ? { keepalive: true } : {}) });
     return r.ok;
   } catch { return false; }
 }
@@ -48,8 +49,7 @@ export async function alertPending(store, { origin, brand, cache = globalThis.ca
   const key = `${origin || base}/__zo/alert/${store.storeId}/${sec.pendingAt}/${kstDay(now)}`;
   if (sentHere.has(key)) return 'already';
   try { if (cache && await cache.match(key)) { sentHere.set(key, 1); return 'already'; } } catch {}
-  sentHere.set(key, 1);
-  try { if (cache) await cache.put(key, new Response('1', { headers: { 'cache-control': 'public, max-age=90000' } })); } catch {}
+  sentHere.set(key, 1); // 같은 격리 안에서 동시에 온 요청이 거듭 보내지 않게 먼저 표시한다. 실패하면 지운다.
   const what = sec.changed?.length ? sec.changed.join(', ') : '보안 칸';
   const title = `${brand?.name ? `${brand.name} ` : ''}보안 알림`;
   const message = `${store.menu.seller?.name || `가게 ${store.storeId}`}: ${what} 변경이 ${kstMinute(sec.pendingAt)}에 적용됩니다. 직접 바꾼 것이 아니면 눌러서 취소하세요.`;
@@ -58,12 +58,15 @@ export async function alertPending(store, { origin, brand, cache = globalThis.ca
     ntfyPublish(store.menu.notify, { title, message, click, priority: 5, tags: ['warning'] }, fetchFn),
     sendPushAll(targets, { kind: 'security' }, { sub: origin || base, fetchFn }),
   ]);
-  return a || b ? 'sent' : 'failed';
+  if (!(a || b)) { sentHere.delete(key); return 'failed'; }
+  // 보낸 뒤에만 "보냄"을 남긴다. 실패를 보냄으로 남기면 그날은 다시 알리지 않는다(작업기록 3.98).
+  try { if (cache) await cache.put(key, new Response('1', { headers: { 'cache-control': 'public, max-age=90000' } })); } catch {}
+  return 'sent';
 }
 
 /** 새 주문 알림(주문 페이지가 보낸다). 주문 번호만 보낸다. 내용은 체인에 봉인돼 있다. brand는 미러의 brand.json. */
 export function notifyNewOrder(notify, orderId, storeOrigin, fetchFn = fetch, brand) {
-  return ntfyPublish(notify, { title: brand?.name || '새 주문', message: `새 주문 #${orderId}`, click: `${storeOrigin}/store`, priority: 4, tags: ['bell'] }, fetchFn);
+  return ntfyPublish(notify, { title: brand?.name || '새 주문', message: `새 주문 #${orderId}`, click: `${storeOrigin}/store`, priority: 4, tags: ['bell'] }, fetchFn, { keepalive: true });
 }
 
 /** 가게 금고 잔액 부족 웹 푸시(작업기록 3.69). 종류만 보낸다. 문구와 여는 주소는 서비스 워커가 정한다. */

@@ -4,10 +4,13 @@
 // max 1인 체크 상자 묶음은 하나를 켜면 같은 묶음의 나머지를 끈다. 개수 규칙은 core/order.mjs priceLines가 다시 검사한다.
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+/** 번호·개수 칸: 정수만 쓰고 아니면 빈 글(체인의 메뉴 본문이 속성 밖으로 HTML을 끼워 넣지 못하게, 작업기록 3.98). */
+const num = (x) => (Number.isSafeInteger(Number(x)) && String(x).trim() !== '' ? String(Number(x)) : '');
+
 /** 한 묶음의 입력 HTML. price(o)는 추가 금액 글(없으면 빈 글). */
 export function optInputs(itemId, g, price) {
-  const type = g.min === 1 && g.max === 1 ? 'radio' : 'checkbox';
-  return g.opts.map((o) => `<label><input type="${type}" name="g${itemId}_${g.id}" value="${o.id}" data-max="${g.max}"> ${esc(o.name)} ${price(o)}</label>`).join(' ');
+  const type = Number(g.min) === 1 && Number(g.max) === 1 ? 'radio' : 'checkbox';
+  return g.opts.map((o) => `<label><input type="${type}" name="g${esc(num(itemId))}_${esc(num(g.id))}" value="${esc(num(o.id))}" data-max="${esc(num(g.max))}"> ${esc(o.name)} ${price(o)}</label>`).join(' ');
 }
 
 /** max 1 체크 상자 묶음: 하나를 켜면 나머지를 끈다. */

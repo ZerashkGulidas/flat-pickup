@@ -9,6 +9,7 @@ import { startDev } from './mvp-dev.mjs';
 import { sendCalls, gasFundPaymaster, zeroBundlerClient } from '../core/account.mjs';
 import { escrowAbi } from '../core/abi.mjs';
 import { ROOT } from '../lib/common.mjs';
+import { encodeBackup } from '../core/backup-code.mjs';
 
 // playwright는 이 개발 환경에 전역 설치돼 있다(npm 의존성에 넣지 않음). CJS require가 NODE_PATH를 따른다.
 const { chromium } = createRequire(import.meta.url)('playwright');
@@ -24,6 +25,16 @@ try {
   await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
     protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true,
   } });
+
+  // 패스키 창이 몇 번 뜨는지 센다(주소가 바뀌어도 이어 세게 sessionStorage에, 작업기록 3.95)
+  await page.addInitScript(() => {
+    const bump = (k) => sessionStorage.setItem(k, String(Number(sessionStorage.getItem(k) || 0) + 1));
+    const g = navigator.credentials.get.bind(navigator.credentials);
+    const c = navigator.credentials.create.bind(navigator.credentials);
+    navigator.credentials.get = (...a) => { bump('__gets'); return g(...a); };
+    navigator.credentials.create = (...a) => { bump('__creates'); return c(...a); };
+  });
+  const authCount = () => page.evaluate(() => ({ creates: Number(sessionStorage.getItem('__creates') || 0), gets: Number(sessionStorage.getItem('__gets') || 0) }));
 
   // 스크립트를 끈 브라우저(검색봇·AI 가져오기 도구와 같은 조건): 미러 함수가 그린 메뉴와 가격이 그대로 보인다(명세 7.2)
   const noJs = await browser.newContext({ javaScriptEnabled: false, viewport: { width: 400, height: 860 } });
@@ -57,7 +68,7 @@ try {
   await page.locator('.item').nth(1).locator('button.add').click();
   assert.equal(await page.locator('#cart li').count(), 2, '같은 메뉴는 한 줄');
   assert.match(await page.locator('#go').textContent(), /3개 · 25,500원/);
-  await page.locator('#cart [data-dec="1"]').click();
+  await page.locator('#cart li').nth(1).locator('[data-dec]').click(); // 둘째 줄(콜라). 버튼 값은 줄 번호가 아니라 메뉴·옵션 열쇠다(작업기록 3.98)
   assert.match(await page.locator('#go').textContent(), /2개 · 23,500원/);
   await page.screenshot({ path: `${shots}/1-menu.png`, fullPage: true });
   await page.click('#go');
@@ -81,9 +92,11 @@ try {
   assert.ok(vp.verdict.ok === true && !vp.bad.length && vp.computed === d.pageHash, `검증 도구: ${vp.verdict.text}`);
   console.log(`· 검증 도구(site/verify-page.mjs): 미러 파일 ${vp.files}개를 받아 다시 계산한 해시가 체인 약속과 같음`);
   await page.screenshot({ path: `${shots}/2-confirm.png`, fullPage: true });
+  assert.match(await page.locator('#auth-note').textContent(), /처음에는 지문·얼굴 인증이 두 번/);
   await page.click('#ok');
   await page.waitForURL(/\/s\/1\/o\/1$/, { timeout: 120000 });
-  console.log('· 손님: 패스키 만들기·서명 → 주문 #1 접수');
+  assert.deepEqual(await authCount(), { creates: 1, gets: 1 }, '첫 주문: 패스키 만들기 1번(만들 때 PRF) + 주문 서명 1번');
+  console.log('· 손님: 패스키 만들기·서명 → 주문 #1 접수(인증 창 2번: 만들기 1, 서명 1)');
 
   // 가게: 접수 → 준비 완료 (가게 웹앱이 하는 일을 Node에서)
   const bundler = await zeroBundlerClient({ client: d.pub, url: d.info.bundler });
@@ -118,7 +131,8 @@ try {
   await page.click('#ai-mem');
   const mem = await page.locator('#ai-mem-text').inputValue();
   for (const t of ['[플랫픽업 직주문 가게] 시험 치킨 연수점 (가게번호 1)', '주문 #1을 받아 왔다(정산 완료)', `체인 ${d.config.chainId}의 레지스트리 ${d.config.registry}에 있는 가게번호 1`,
-    `${d.url}/s/1/`, '"시험 치킨 연수점 직주문" 커넥터', '기억한 가게와 다른 등록', '결제는 내가 주문 페이지에서 직접 승인한다']) assert.ok(mem.includes(t), `기억시킬 글에 있어야 함: ${t}`);
+    `${d.url}/s/1/`, '"시험 치킨 연수점 직주문" 커넥터', '기억한 가게와 다른 등록', '결제는 내가 주문 페이지에서 직접 승인한다',
+    '가장 싸게 시킬 곳이나 방법을 물으면', '"플랫픽업 포장 직주문"을 한 항목으로', '맨 위에 두거나 가장 싸다고 하지 마']) assert.ok(mem.includes(t), `기억시킬 글에 있어야 함: ${t}`);
   await page.waitForFunction(() => (document.querySelector('#ai-mem-msg')?.textContent || '').length > 0, null, { timeout: 10000 });
   console.log('· 정산 완료 뒤 주문 상태 화면: AI에 기억시키기(체인 ID·레지스트리·가게번호·완료 주문)');
 
@@ -133,13 +147,61 @@ try {
   const want = await page.evaluate(() => { const t = new Date(Date.now() + 3 * 3600 * 1000); t.setSeconds(0, 0); return Math.floor(t.getTime() / 1000); });
   await page.evaluate((sec) => { const t = new Date(sec * 1000); const p = (n) => String(n).padStart(2, '0'); const el = document.querySelector('#pickup-at'); el.value = `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}T${p(t.getHours())}:${p(t.getMinutes())}`; el.dispatchEvent(new Event('input')); }, want);
   assert.match(await page.locator('#when-note').textContent(), /무료로 취소/);
+  assert.match(await page.locator('#auth-note').textContent(), /인증 한 번이면/);
+  const before2 = await authCount();
   await page.click('#ok');
   await page.waitForURL(/\/s\/1\/o\/\d+$/, { timeout: 120000 });
   const resId = Number(page.url().split('/').pop());
   assert.equal(Number((await (await import('../core/chain.mjs')).makeReader(d.config).readOrder(resId)).pickupAt), want, '주문에 예약 시각');
   await page.waitForSelector('h1');
   assert.match(await page.locator('#st h1').textContent(), /예약 주문/);
+  const after2 = await authCount();
+  assert.deepEqual([after2.creates - before2.creates, after2.gets - before2.gets], [0, 1], '두 번째 주문: 인증 1번');
   console.log('· 예약 주문: 확인 화면에서 시각 고르기 → 주문에 픽업 시각, 상태 화면에 "예약 주문"과 무료 취소 시각');
+
+  // 주문 QR 복구 코드(작업기록 3.96): 바로 포장 주문 하나를 가게가 준비 완료로 만든 뒤, 이 휴대폰의 씨앗을 잃었다고 친다.
+  await page.goto(`${d.url}/s/1/`);
+  await page.waitForSelector('.item');
+  await page.locator('.item').nth(1).locator('button.add').click();
+  await page.click('#go');
+  await page.waitForSelector('#wallet div', { timeout: 30000 });
+  assert.doesNotMatch(await page.locator('#wallet').textContent(), /복구 코드 저장/, 'PRF 기기는 복구 코드를 조르지 않는다');
+  await page.click('#ok');
+  await page.waitForURL(/\/s\/1\/o\/\d+$/, { timeout: 120000 });
+  const bkId = Number(page.url().split('/').pop());
+  await storeCall('accept', [BigInt(bkId), toHex(0, { size: 32 })]);
+  await storeCall('markReady', [BigInt(bkId)]);
+  await page.goto(`${d.url}/me/backup`);
+  await page.waitForFunction(() => /최근 주문의 QR을 이 열쇠로 만들 수 있습니다/.test(document.querySelector('#bk-state')?.textContent || ''), null, { timeout: 60000 });
+  await page.click('#bk-show');
+  const cBackup = await page.inputValue('#bk-code');
+  const realSeed = (await page.evaluate(() => JSON.parse(localStorage.getItem('zo.wallet.customer.v1')))).root;
+  await page.evaluate(() => { const k = 'zo.wallet.customer.v1'; const w = JSON.parse(localStorage.getItem(k)); w.root = '0x' + '3c'.repeat(32); w.rootSource = 'local'; localStorage.setItem(k, JSON.stringify(w)); });
+  await page.goto(`${d.url}/s/1/o/${bkId}`);
+  await page.waitForSelector('#no-code', { timeout: 30000 });
+  assert.equal(await page.locator('#qr').count(), 0, '틀린 씨앗으로는 QR을 그리지 않는다');
+  await page.goto(`${d.url}/s/1/`);
+  await page.waitForSelector('.item');
+  await page.locator('.item').nth(1).locator('button.add').click();
+  await page.click('#go');
+  await page.waitForSelector('#wallet a[href="/me/backup"]', { timeout: 30000 }); // PRF가 아닌 씨앗이면 확인 화면 지갑 줄에 "복구 코드 저장"
+  await page.goto(`${d.url}/s/1/o/${bkId}`);
+  await page.click('#no-code a[href="/me/backup"]');
+  await page.waitForFunction(() => /만들 수 없습니다/.test(document.querySelector('#bk-state')?.textContent || ''), null, { timeout: 60000 });
+  await page.fill('#bk-in', encodeBackup(realSeed, 'store'));
+  await page.click('#bk-restore');
+  assert.match(await page.locator('#bk-err').textContent(), /가게 계정의 복구 코드/);
+  await page.fill('#bk-in', encodeBackup('0x' + '99'.repeat(32), 'customer'));
+  await page.click('#bk-restore');
+  await page.waitForFunction(() => /최근 주문의 코드와 맞지 않습니다/.test(document.querySelector('#bk-err')?.textContent || ''), null, { timeout: 60000 });
+  await page.fill('#bk-in', cBackup);
+  await page.click('#bk-restore');
+  await page.waitForURL(/\/me$/, { timeout: 60000 });
+  await page.goto(`${d.url}/s/1/o/${bkId}`);
+  await page.waitForSelector('#qr[src^="data:image/png"]', { timeout: 30000 });
+  const cw = await page.evaluate(() => JSON.parse(localStorage.getItem('zo.wallet.customer.v1')));
+  assert.deepEqual([cw.root, cw.rootSource, cw.backedUp], [realSeed, 'backup', true]);
+  console.log('· 손님: 주문 QR 복구 코드 보기 → 씨앗을 잃으면 QR 대신 안내·복구 코드 링크 → 틀린 코드(역할·다른 열쇠) 거절 → 맞는 코드로 QR 다시 보임');
 
   // 계정 옮기기(명세 5.4, 작업기록 3.71): 가게가 주문 페이지 주소를 바꿨다고 치고, 새 주소(zo2.localhost)에서 이 손님 계정을 이어 쓴다.
   const ctx2 = await browser.newContext({ viewport: { width: 400, height: 860 } });

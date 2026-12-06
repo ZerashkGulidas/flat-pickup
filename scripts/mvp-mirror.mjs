@@ -90,7 +90,7 @@ try {
   // 1-2. 보안 칸(작업기록 3.40): 결제 링크·주소·전화는 linksOf에서만 읽고, 바꾸면 7일 뒤 적용, 대기 중 취소 가능.
   const reader = makeReader(d.config);
   const bundler = await zeroBundlerClient({ client: d.pub, url: d.info.bundler });
-  const asStore = (fn, args) => sendCalls(bundler, d.storeOwner, [{ to: d.info.registry, data: encodeFunctionData({ abi: registryAbi, functionName: fn, args }) }], { paymaster: gasFundPaymaster(d.info.gasFund, 1) });
+  const asStore = (fn, args) => sendCalls(bundler, d.storeOwner, [{ to: d.info.registry, data: encodeFunctionData({ abi: registryAbi, functionName: fn, args }) }], { paymaster: gasFundPaymaster(d.info.gasFund, 1, { clock: reader.now }) });
   const hex = (o) => bytesToHex(new TextEncoder().encode(JSON.stringify(o)));
   let ls = await reader.readStore(1);
   assert.equal(ls.menu.seller.tel, '032-000-0000', '전화는 보안 칸에서 읽는다');
@@ -119,6 +119,8 @@ try {
   const rpc = (method, params) => fetch(d.config.rpcs[0], { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }).then((r) => r.json());
   await rpc('evm_increaseTime', [7 * 24 * 3600 + 1]);
   await rpc('evm_mine', []);
+  // 금고 페이마스터는 체인 시각의 날을 적고(clock: reader.now), 로컬 번들러는 0.2초마다 체인 시각에 시계를 맞춘다(scripts/alto-chain-clock.mjs)
+  await new Promise((r) => setTimeout(r, 600));
   ls = await reader.readStore(1);
   assert.equal(ls.security.pendingAt, 0);
   assert.equal(ls.menu.seller.tel, '032-111-1111', '7일 뒤 적용');
@@ -190,7 +192,7 @@ try {
     const other = await d.registerStore({ ownerByte: 0x42, menu: { ...d.menu, seller: { ...d.menu.seller, name: '선점 시도' } }, params: d.params, mirrors: [origin] });
     const otherId = Number(await reader.pub.readContract({ ...reader.reg, functionName: 'storeCount' }));
     await assert.rejects(
-      sendCalls(bundler, other.owner, [{ to: d.info.registry, data: encodeFunctionData({ abi: registryAbi, functionName: 'claimMirror', args: [BigInt(otherId), mirrorKey(origin)] }) }], { paymaster: gasFundPaymaster(d.info.gasFund, otherId) })
+      sendCalls(bundler, other.owner, [{ to: d.info.registry, data: encodeFunctionData({ abi: registryAbi, functionName: 'claimMirror', args: [BigInt(otherId), mirrorKey(origin)] }) }], { paymaster: gasFundPaymaster(d.info.gasFund, otherId, { clock: reader.now }) })
         .then((r) => { if (!r.receipt.success) throw new Error('MirrorTaken'); }),
       /MirrorTaken|revert|fail/i,
     );
@@ -210,8 +212,8 @@ try {
     const st1 = await reader.readStore(1);
     const placed = await sendCalls(bundler, cust, [{ to: d.info.escrow, data: encodeFunctionData({ abi: escrowAbi, functionName: 'placeOrder', args: [{
       storeId: 1n, payment: 2, fulfil: 0, foodAmount: 0n, orderHash: keccak256('0x01'), codeHash: keccak256('0x02'), menuVersion: st1.menuVersion, pickupAt: 0n, sealedContent: '0x01',
-    }] }) }], { paymaster: gasFundPaymaster(d.info.gasFund, 1) });
-    const orderId = reader.orderIdFromLogs(placed.receipt.logs);
+    }] }) }], { paymaster: gasFundPaymaster(d.info.gasFund, 1, { clock: reader.now }) });
+    const orderId = reader.orderIdFromLogs(placed.receipt);
     assert.ok(orderId > 0);
     const pushes = [];
     const before = globalThis.fetch;

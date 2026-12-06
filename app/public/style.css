@@ -94,3 +94,15 @@ details.adv { margin-top:20px; border-top:1px solid var(--line); padding-top:10p
 [hidden] { display:none !important; }
 @media (max-width:480px) { main { padding:10px; } .card { padding:16px; } table { font-size:13px; } }
 .item button.add { background:var(--accent-soft); color:var(--accent); border-color:transparent; min-height:40px; padding:8px 16px; margin-top:6px; }
+/* 메뉴 직접 적기(app/src/menu-form.js, 작업기록 3.95) */
+.mf-row, .mf-group { border:1px solid var(--line); border-radius:12px; padding:10px; margin:8px 0; display:grid; gap:6px; }
+.mf-line { display:flex; gap:6px; align-items:center; }
+.mf-line input[data-f="name"] { flex:1; min-width:0; }
+.mf-price { width:96px; text-align:right; }
+.mf-desc, .mf-group input[data-gf="name"], .mf-group select { width:100%; box-sizing:border-box; }
+.mf-chips { display:flex; flex-wrap:wrap; gap:4px 12px; }
+.mf-chips label.check { display:flex; gap:4px; align-items:center; }
+.mf-row button, .mf-group button { justify-self:start; }
+/* 복구 코드(작업기록 3.96) */
+textarea.mono, .mono { font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; letter-spacing:.04em; word-break:break-all; }
+a.button.ghost { background:var(--card); color:var(--ink); border:1px solid var(--line); }

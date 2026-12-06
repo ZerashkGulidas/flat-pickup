@@ -9,7 +9,7 @@ import { createWebAuthnCredential, toWebAuthnAccount } from 'viem/account-abstra
 import { keccak256, concat, toHex, bytesToHex, encodeFunctionData } from 'viem';
 import { p256 } from '@noble/curves/p256';
 import { sha256 } from '@noble/hashes/sha256';
-import { toZeroAccount, sendCalls, sendCallsWithDeposit, gasFundPaymaster, zeroBundlerClient, splitPublicKey } from '../../core/account.mjs';
+import { toZeroAccount, sendViaBundlers, prepareWithDeposit, gasFundPaymaster, zeroBundlerClient, splitPublicKey, networkFees, capFees } from '../../core/account.mjs';
 import { factoryAbi } from '../../core/abi.mjs';
 
 const enc = new TextEncoder();
@@ -109,34 +109,56 @@ function concatBytes(a, b) {
 }
 
 /**
- * 지갑 기록으로 스마트 계정과 보내기 함수를 만든다. 번들러는 설정의 목록을 차례로 시도한다.
+ * 지갑 기록으로 스마트 계정과 보내기 함수를 만든다. 번들러는 설정의 목록을 차례로 쓴다(core/account.mjs sendViaBundlers:
+ * 서명은 한 번, 거절되면 같은 서명을 다음 번들러에, 체인에서 실행이 실패하면 다시 보내지 않는다, 작업기록 3.94).
  * 가스는 가게 금고가 낸다(작업기록 3.69). send·sendOrder에는 어느 가게 금고가 낼지 가게번호(storeId)를 준다.
  * 가게 등록·금고 채우기는 sendWithDeposit으로 계정이 자기 ETH로 내고 남는 돈을 금고에 넣는다.
  * orderSigner(선택, 가게): 주문 처리 키 서명자(app/src/orderkey.js). sendOrder는 이 키로 접수·준비 완료·코드 확인을 보내고(인증 없음),
  * 키가 없으면 패스키로 보낸다.
+ * 가스 가격은 그 가게 금고의 상한 안으로 자른다(작업기록 3.99). storeOwner(가게 웹앱): 이 계정이 그 가게의 주인이다. 주인의 패스키 작업은
+ * 금고가 가격 상한을 보지 않으므로 자르지 않는다(수수료가 상한을 넘었을 때 상한을 올리는 작업이 들어가야 한다). 주문 처리 키 작업은 자른다.
  */
-export async function connect(config, reader, w, { orderSigner, storeId: defaultStore } = {}) {
+export async function connect(config, reader, w, { orderSigner, storeId: defaultStore, storeOwner = false } = {}) {
   const owner = toWebAuthnAccount({ credential: { id: w.id, publicKey: w.publicKey }, rpId: location.hostname });
   const base = { client: reader.pub, owner, factory: config.factory, entryPointAddress: config.entryPoint, address: w.address };
   const account = await toZeroAccount(base);
-  async function viaBundlers(fn) {
-    let lastErr;
-    for (const url of config.bundlers) {
-      try {
-        const bundler = await zeroBundlerClient({ client: reader.pub, url });
-        const r = await fn(bundler);
-        if (!r.receipt.success) throw new Error('체인에서 실행이 실패했습니다');
-        return r;
-      } catch (e) {
-        lastErr = e;
-        if (/NotAllowedError|AbortError|Failed to request credential/.test(String(e?.cause ?? e))) throw new Error('패스키 인증이 취소됐습니다');
-        if (/모자랍니다/.test(String(e?.message))) throw e;
-      }
+  let clients = null;
+  // 번들러가 여러 곳이면 한 곳에서 오래 다시 시도하지 않고 다음 곳으로 넘어간다(한 곳일 때는 viem 기본처럼 네 번, 3초부터 늘려 가며).
+  const retry = config.bundlers.length > 1 ? { retryCount: 1, retryDelay: 1_000 } : {};
+  const bundlers = async () => (clients ||= await Promise.all(config.bundlers.map(async (url) => ({ url, client: await zeroBundlerClient({ client: reader.pub, url, ...retry }) }))));
+  const cancelled = (e) => /NotAllowedError|AbortError|Failed to request credential/.test(String(e?.cause ?? e));
+  async function viaBundlers(acct, prepare) {
+    let r;
+    try {
+      r = await sendViaBundlers(await bundlers(), acct, prepare, { stop: (e) => cancelled(e) || /모자랍니다/.test(String(e?.message)) });
+    } catch (e) {
+      if (cancelled(e)) throw new Error('패스키 인증이 취소됐습니다');
+      if (/모자랍니다/.test(String(e?.message))) throw e;
+      throw friendly(e);
     }
-    throw friendly(lastErr);
+    if (!r.receipt.success) throw new Error('체인에서 실행이 실패했습니다');
+    return r;
   }
-  const sendWith = async (acct, calls, storeId = defaultStore) =>
-    (await viaBundlers((b) => sendCalls(b, acct, calls, { paymaster: gasFundPaymaster(config.gasFund, storeId) }))).receipt;
+  async function sendWith(acct, calls, storeId = defaultStore) {
+    const paymaster = gasFundPaymaster(config.gasFund, storeId, { clock: reader.now });
+    const exempt = storeOwner && acct === account; // 주인의 패스키 작업(작업기록 3.99)
+    const limits = exempt ? null : (await reader.vaultLimits?.(storeId)) ?? null; // 옛 금고면 null(자르지 않는다)
+    let over = false;
+    try {
+      return (await viaBundlers(acct, async (b) => {
+        let fees = await networkFees(b, reader.pub);
+        if (limits) { const c = capFees(fees, limits); fees = c.fees; over ||= c.over; }
+        const prepared = await b.prepareUserOperation({ account: acct, calls, paymaster, ...fees });
+        // preVerificationGas는 잘 수 없다(번들러가 받지 않는다). 상한을 넘으면 서명(인증) 전에 멈춘다.
+        if (limits && prepared.preVerificationGas > limits.maxPreVerificationGas) { over = true; throw new Error(CAP_MSG); }
+        return { prepared };
+      })).receipt;
+    } catch (e) {
+      // 상한으로 잘라 보냈는데 들어가지 못했으면 상한 때문으로 본다. 체인에서 실행된 뒤의 실패나 다른 까닭이 분명한 거절은 그대로 둔다.
+      if (over && !NOT_CAP.test(String(e?.message))) throw new Error(CAP_MSG);
+      throw e;
+    }
+  }
   let orderAccount = null;
   const api = {
     account, address: account.address,
@@ -144,7 +166,7 @@ export async function connect(config, reader, w, { orderSigner, storeId: default
     /** 계정이 자기 ETH로 가스를 내고 남는 돈을 금고에 넣는다. callsFor(금액) → 호출 묶음. 돌려주는 값: { receipt, deposited } */
     async sendWithDeposit(callsFor) {
       const available = await reader.pub.getBalance({ address: account.address });
-      return viaBundlers((b) => sendCallsWithDeposit(b, account, callsFor, available));
+      return viaBundlers(account, (b) => prepareWithDeposit(b, account, callsFor, available));
     },
     /** 주문 처리 키를 쓰는지 */
     get usesOrderKey() { return Boolean(orderAccount); },
@@ -169,8 +191,27 @@ export function deliveryCode(root, index) {
   return keccak256(concat([root, toHex(BigInt(index), { size: 32 })]));
 }
 
+/** 가게 금고 가격 상한 때문에 대납하지 않을 때(NotSponsored 2·15·16, 작업기록 3.99). */
+export const CAP_MSG = '지금 Base 가스 값이 이 가게 금고의 상한보다 높아 금고가 대신 내지 않습니다. 가게가 관리 화면의 "가스 값 상한"을 올리면 다시 됩니다. 손님이면 매장에 알려 주세요.';
+const NOT_SPONSORED = keccak256(toHex('NotSponsored(uint8)')).slice(2, 10);
+const NOT_CAP = /인증이 취소|체인에서 실행이 실패|이미 처리됐을 수|메뉴나 가격이 바뀌|새 주문을 더 받지|주문을 받지 않|모자랍니다|대납 한도|대납 횟수|금고가 비었/;
+
+/** 오류 글에서 가게 금고의 거절 사유 번호(NotSponsored)를 찾는다. 없으면 null. */
+export function notSponsoredReason(m) {
+  const hit = new RegExp(`${NOT_SPONSORED}0{62}([0-9a-f]{2})`, 'i').exec(String(m));
+  if (hit) return parseInt(hit[1], 16);
+  const named = /NotSponsored\(\s*(\d+)\s*\)/.exec(String(m));
+  return named ? Number(named[1]) : null;
+}
+
 function friendly(e) {
   const m = String(e?.shortMessage || e?.message || e);
+  if (m === CAP_MSG) return new Error(m);
+  const reason = notSponsoredReason(`${m} ${e?.details ?? ''} ${e?.cause?.message ?? ''}`);
+  if ([2, 15, 16].includes(reason)) return new Error(CAP_MSG);
+  if (reason === 14) return new Error('이 가게 금고의 오늘 대납 한도가 찼습니다. 가게가 관리 화면에서 하루 대납액을 올리거나, 내일(한국 오전 9시 뒤) 다시 됩니다. 매장에 알려 주세요.');
+  if (reason === 13) return new Error('이 계정의 오늘 대납 횟수가 찼습니다. 내일(한국 오전 9시 뒤) 다시 시도하세요.');
+  if (reason === 12) return new Error('가게 금고가 비었습니다. 가게가 금고를 채우기 전까지는 주문할 수 없습니다. 매장에 알려 주세요.');
   if (/AA32/.test(m)) return new Error('이 가게 금고의 오늘 대납 한도가 찼습니다. 내일 다시 시도하거나 매장에 직접 주문하세요.');
   if (/AA31/.test(m)) return new Error('가게 금고가 비었습니다. 가게가 금고를 채우기 전까지는 주문할 수 없습니다. 매장에 알려 주세요.');
   if (/AA21/.test(m)) return new Error('가게 계정의 ETH가 모자랍니다. 주소로 ETH를 더 보내 주세요.');

@@ -77,8 +77,9 @@ export function moveInPage(app, { wallets, label, reader, config, onDone }) {
 
 /**
  * ② 옛 주소에서 다른 주소로 옮기기. acct: 지금 계정(connect 결과, send에 가게번호를 준다). storeId: 가스를 낼 가게 금고.
+ * reader·config: 이미 옮겼는지(팩토리 accountOf) 확인한다. 서명은 됐는데 코드 2를 받기 전에 화면이 끊겼으면 다시 서명하지 않고 코드 2를 다시 보인다.
  */
-export function moveOutPage(app, { wallets, acct, storeId, who }) {
+export function moveOutPage(app, { wallets, acct, storeId, who, reader, config }) {
   app.innerHTML = `<div class="card"><h1>다른 주소로 옮기기</h1>
     <p class="muted small">새 주소의 "옮겨 오기" 화면에 나온 "옮기기 코드 1"을 붙여 넣고 서명하세요. 서명하면 이 계정은 새 주소의 패스키로만 쓸 수 있고, 이 주소에서는 더 쓸 수 없습니다.${who === 'store' ? ' 주문 처리 키(인증 없이 접수)는 지워지니 새 주소에서 다시 설정하세요.' : ''}</p>
     <textarea id="code1" rows="3" placeholder="MOVE1.…"></textarea>
@@ -98,15 +99,21 @@ export function moveOutPage(app, { wallets, acct, storeId, who }) {
     const c = parseCode(CODE1, $('#code1').value);
     if (!c?.k) { $('#err').textContent = '옮기기 코드 1 형식이 아닙니다.'; return; }
     if (c.o === location.origin) { $('#err').textContent = '같은 주소로는 옮길 수 없습니다.'; return; }
-    if (!confirm(`이 계정을 ${c.o}로 옮길까요? 이 주소에서는 더 쓸 수 없습니다.`)) return;
+    let key;
+    try { key = splitPublicKey(c.k); } catch { $('#err').textContent = '옮기기 코드 1 형식이 아닙니다.'; return; }
+    // 이 계정이 이미 그 패스키로 옮겨졌나(작업기록 3.98). 옮긴 뒤에는 이 주소의 패스키로 서명할 수 없어 다시 누르면 실패만 한다.
+    let already = false;
+    if (reader?.pub && config?.factory) {
+      try { already = String(await reader.pub.readContract({ address: config.factory, abi: factoryAbi, functionName: 'accountOf', args: key })).toLowerCase() === String(acct.address).toLowerCase(); } catch {}
+    }
+    if (!already && !confirm(`이 계정을 ${c.o}로 옮길까요? 이 주소에서는 더 쓸 수 없습니다.`)) return;
     const done = busy($('#sign'), '서명하는 중…');
     try {
-      const [qx, qy] = splitPublicKey(c.k);
-      await acct.send([{ to: acct.address, data: encodeFunctionData({ abi: SET_SIGNER, functionName: 'setSigner', args: [qx, qy] }) }], { storeId });
+      if (!already) await acct.send([{ to: acct.address, data: encodeFunctionData({ abi: SET_SIGNER, functionName: 'setSigner', args: key }) }], { storeId });
       const w = wallets.load();
       const code2 = `${CODE2}${b64urlEncode({ a: acct.address, r: w.root })}`;
       $('#sign').remove();
-      $('#out').innerHTML = `${copyBox('code2', code2, '옮겼습니다. 아래 "옮기기 코드 2"를 복사해 새 주소 화면에 붙여 넣으세요. <b>이 코드는 비밀입니다</b>(주문 코드와 주문 내용을 푸는 씨앗이 들어 있습니다). 다른 사람에게 보내지 말고 같은 휴대폰 안에서만 붙여 넣으세요.')}
+      $('#out').innerHTML = `${already ? '<p class="note">이미 이 패스키로 옮긴 계정입니다. 다시 서명하지 않고 옮기기 코드 2를 다시 보여 드립니다.</p>' : ''}${copyBox('code2', code2, '옮겼습니다. 아래 "옮기기 코드 2"를 복사해 새 주소 화면에 붙여 넣으세요. <b>이 코드는 비밀입니다</b>(주문 코드와 주문 내용을 푸는 씨앗이 들어 있습니다). 다른 사람에게 보내지 말고 같은 휴대폰 안에서만 붙여 넣으세요.')}
         <button class="ghost" id="forget">다 옮겼습니다(이 주소의 기록 지우기)</button>`;
       wireCopy('code2', code2);
       $('#forget').onclick = () => { wallets.forget(); location.href = '/'; };

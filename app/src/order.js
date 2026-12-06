@@ -4,7 +4,7 @@ import QRCode from 'qrcode';
 import { keccak256, toHex, encodeFunctionData } from 'viem';
 import {
   priceLines, encodeContent, orderHash, compare, checkSameOrder, conditionNotes, randomHex,
-  b64urlEncode, b64urlDecode, STATUS, PAYMENT, paymentChoices, servesStore, mirrorStores,
+  b64urlEncode, b64urlDecode, STATUS, PAYMENT, paymentChoices, servesStore, mirrorStores, isHttpsUrl,
 } from '../../core/order.mjs';
 import { seal } from '../../core/seal.mjs';
 import { escrowAbi } from '../../core/abi.mjs';
@@ -15,6 +15,7 @@ import { mountAiPanel } from './ai-links.js';
 import { moveInPage, moveOutPage } from './move.js';
 import { notifyNewOrder } from '../../core/alert.mjs';
 import { moneyLine, trustCard, fillTrust } from './trust.js';
+import { mountBackup, needsBackup } from './backup.js';
 
 const app = $('#app');
 let BRAND = {}; // 미러의 brand.json(loadConfig가 읽는다)
@@ -55,6 +56,7 @@ async function route() {
     if (wallets.load()?.pendingMove && !(p[0] === 'me' && p[1] === 'move-in')) return location.replace('/me/move-in');
     if (p[0] === 'me' && p[1] === 'move-in') return moveInPage(app, { wallets, label: `${BRAND.name || location.hostname} 손님`, reader, config, onDone: () => location.replace('/me') });
     if (p[0] === 'me' && p[1] === 'move-out') return await moveOutCustomer(config, reader);
+    if (p[0] === 'me' && p[1] === 'backup') return await customerBackup(config, reader);
     if (p[0] === 'me') return await myOrders(config, reader);
     const mine = mirrorStores(config);
     if (mine.length === 1) return location.replace(`/s/${mine[0]}/`);
@@ -66,7 +68,7 @@ async function route() {
 
 // ---------- S1 가게 ----------
 /** 장바구니 줄 [itemId, qty, optIds]를 같은 메뉴·옵션끼리 합친다. */
-const lineKey = (l) => `${l.itemId}:${[...l.optIds].sort((a, b) => a - b).join(',')}`;
+const lineKey = (l) => `${Number(l.itemId)}:${[...l.optIds].map(Number).sort((a, b) => a - b).join(',')}`;
 function addLine(cart, line) {
   const k = lineKey(line);
   const same = cart.find((l) => lineKey(l) === k);
@@ -120,14 +122,16 @@ async function storePage(config, reader, storeId) {
     const priced = priceLines(store, cart);
     const count = cart.reduce((n, l) => n + l.qty, 0);
     $('#cart').innerHTML = cart.length
-      ? `<ul class="cart">${priced.detail.map((d, i) => `<li><span>${esc(d.name)}${d.optNames.length ? ` <span class="muted small">${esc(d.optNames.join(', '))}</span>` : ''}</span>
-          <span class="qty"><button class="ghost mini" data-dec="${i}" aria-label="하나 빼기">−</button>${d.qty}<button class="ghost mini" data-inc="${i}" aria-label="하나 더">+</button></span></li>`).join('')}</ul>`
+      ? `<ul class="cart">${priced.detail.map((d) => `<li><span>${esc(d.name)}${d.optNames.length ? ` <span class="muted small">${esc(d.optNames.join(', '))}</span>` : ''}</span>
+          <span class="qty"><button class="ghost mini" data-dec="${esc(lineKey(d))}" aria-label="하나 빼기">−</button>${d.qty}<button class="ghost mini" data-inc="${esc(lineKey(d))}" aria-label="하나 더">+</button></span></li>`).join('')}</ul>`
       : '<span class="muted">메뉴를 담아 주세요</span>';
     $('#cart-err').textContent = priced.errors.join(' ');
     $('#go').disabled = !cart.length || priced.errors.length > 0;
     $('#go').textContent = cart.length ? `${count}개 · ${won(priced.total)} 주문 확인` : '주문 확인';
-    $('#cart').querySelectorAll('[data-dec]').forEach((b) => { b.onclick = () => { const l = cart[Number(b.dataset.dec)]; if (--l.qty <= 0) cart.splice(cart.indexOf(l), 1); draw(); }; });
-    $('#cart').querySelectorAll('[data-inc]').forEach((b) => { b.onclick = () => { cart[Number(b.dataset.inc)].qty++; draw(); }; });
+    // 화면 줄(priced.detail)은 정렬돼 담은 순서(cart)와 다르므로 번호가 아니라 메뉴·옵션 열쇠로 찾는다(작업기록 3.98)
+    const lineOf = (k) => cart.find((l) => lineKey(l) === k);
+    $('#cart').querySelectorAll('[data-dec]').forEach((b) => { b.onclick = () => { const l = lineOf(b.dataset.dec); if (!l) return; if (--l.qty <= 0) cart.splice(cart.indexOf(l), 1); draw(); }; });
+    $('#cart').querySelectorAll('[data-inc]').forEach((b) => { b.onclick = () => { const l = lineOf(b.dataset.inc); if (l) l.qty++; draw(); }; });
     // 뒤로 가기로 돌아와도 담은 것이 남게 주소 끝(#)에 적는다. #은 서버로 가지 않는다.
     history.replaceState(null, '', cart.length ? `#${cartFragment(cart)}` : location.pathname);
   };
@@ -185,7 +189,10 @@ async function confirmPage(config, reader, storeId) {
   let verdict = compare(priced.total, null);
   let mismatch = null;
   if (obs) {
-    const same = checkSameOrder(priced.detail, { items: obs.items?.map((i) => ({ qty: i.qty, opts: i.opts || [] })) });
+    // 링크의 관측값은 누구나 만들 수 있다. 금액이 숫자가 아니거나 메뉴 이름·옵션·수량이 다르면 비교하지 않는다(작업기록 3.98).
+    const same = !(typeof obs.total === 'number' && Number.isFinite(obs.total) && obs.total >= 0)
+      ? { ok: false, reason: '다른 앱 금액이 숫자가 아닙니다' }
+      : checkSameOrder(priced.detail, { items: Array.isArray(obs.items) ? obs.items.map((i) => ({ name: i?.name, qty: i?.qty, opts: i?.opts || [] })) : obs.items });
     if (!same.ok) mismatch = same.reason;
     else verdict = compare(priced.total, { total: obs.total });
   }
@@ -239,7 +246,7 @@ async function confirmPage(config, reader, storeId) {
       <div id="wallet"></div>
       <div id="trust-warn"></div>
       <p><button id="ok" class="wide" ${priced.errors.length || !store.active || !pay.length ? 'disabled' : ''}>${won(priced.total)} 주문하기</button></p>
-      <div class="muted small">지문·얼굴 인증 한 번이면 주문됩니다. 주문 수수료는 0원입니다. 이 화면의 금액이 기준이니, AI가 대화에서 말한 금액과 다르면 이 화면을 따르세요.</div>
+      <div class="muted small" id="auth-note">${wallets.load() ? '지문·얼굴 인증 한 번이면 주문됩니다' : '처음에는 지문·얼굴 인증이 두 번 뜹니다(주문용 패스키 만들기, 주문 확인). 다음부터는 한 번입니다'}. 주문 수수료는 0원입니다. 이 화면의 금액이 기준이니, AI가 대화에서 말한 금액과 다르면 이 화면을 따르세요.</div>
       <div id="err" class="bad"></div></div>
     ${trustCard(store, config)}
     ${sellerFooter(store.menu, config, BRAND)}`;
@@ -307,10 +314,11 @@ async function confirmPage(config, reader, storeId) {
         storeId: BigInt(storeId), payment, fulfil: 0, foodAmount: 0n, orderHash: orderHash(content), codeHash: keccak256(code),
         menuVersion: store.menuVersion, pickupAt: BigInt(pickupAt), sealedContent: sealed,
       }] }) }]);
-      const orderId = reader.orderIdFromLogs(receipt.logs);
+      const orderId = reader.orderIdFromLogs(receipt);
       saveLocalOrder({ orderId, storeId, index, lines: frag.lines, total: priced.total, payment, storeName: store.menu.seller?.name });
       notifyStore(store.menu.notify, orderId);
-      if (payment === 1 && store.menu.payLink) window.open(store.menu.payLink, '_blank');
+      // 카드 결제창은 새 창으로 바로 연다. 브라우저가 막으면 주문 상태 화면의 "결제하기"로 연다(작업기록 3.98).
+      if (payment === 1 && isHttpsUrl(store.menu.payLink)) window.open(store.menu.payLink, '_blank', 'noopener');
       location.href = `/s/${storeId}/o/${orderId}`;
     } catch (e) {
       done();
@@ -326,7 +334,7 @@ async function confirmPage(config, reader, storeId) {
 async function walletPanel(config, reader) {
   const el = $('#wallet');
   const w = wallets.load();
-  if (w) { el.innerHTML = `<div class="muted small">이 휴대폰에 만든 주문용 패스키로 주문합니다${w.rootSource === 'prf' ? '' : '(주문 QR은 이 휴대폰에서만 다시 볼 수 있습니다)'}.</div>`; return; }
+  if (w) { el.innerHTML = `<div class="muted small">이 휴대폰에 만든 주문용 패스키로 주문합니다${needsBackup(w) ? '(주문 QR은 이 휴대폰에서만 다시 볼 수 있습니다. 다른 휴대폰에서도 보려면 <a href="/me/backup">복구 코드 저장</a>)' : ''}.</div>`; return; }
   el.innerHTML = `<div class="muted small">처음이면 주문할 때 이 휴대폰에 주문용 패스키를 만듭니다(회원가입·비밀번호 없음). 다른 휴대폰에서 쓰던 패스키가 있으면 <a href="#" id="rec">불러오기</a>.</div>`;
   $('#rec').onclick = async (ev) => {
     ev.preventDefault();
@@ -403,6 +411,8 @@ async function statusPage(config, reader, storeId, orderId) {
     const steps = [['주문', s >= 1], ['가게 접수', s >= 3 && s !== 7], ['준비 완료', s >= 4 && s !== 7], ['받음', s === 6]];
     const [title, sub] = headline(s, o.deadlines, now, o.pickupAt);
     const items = local?.lines ? priceLines(store, local.lines).detail : null;
+    // 카드 결제(PG 선결제) 주문은 가게 접수 전까지 결제창을 다시 열 수 있게 한다. 주문 직후 새 창이 막혔거나 닫혔을 때(작업기록 3.98).
+    const payLink = Number(o.payment) === 1 && (s === 1 || s === 2) && (mine || !account) && isHttpsUrl(store.menu.payLink) ? store.menu.payLink : null;
     st.innerHTML = `
       <div class="card"><div class="muted small">${esc(store.menu.seller?.name)} · 주문 #${orderId} · ${PAYMENT[Number(o.payment)] === '매장 결제' ? '매장에서 결제' : esc(PAYMENT[Number(o.payment)])}</div>
         <h1>${esc(title)}</h1>
@@ -411,7 +421,9 @@ async function statusPage(config, reader, storeId, orderId) {
         ${code ? `<div class="center"><img id="qr" alt="주문 QR"><div class="muted small">${s === 3 ? '준비되면 매장에서 이 QR을 보여 주세요.' : '직원이 이 QR을 찍으면 끝납니다.'}</div></div>
           <details class="small"><summary>QR이 안 찍히면</summary><p class="muted small">직원에게 이 코드를 보내 주세요(가게 화면의 "QR이 안 찍히면"에 붙여 넣습니다). 이 코드는 음식을 받을 때만 쓰고 다른 곳에 올리지 마세요.</p>
           <input readonly id="code-text" value="${esc(code)}" style="width:100%"> <button class="ghost small" id="code-copy">코드 복사</button></details>` : ''}
-        ${mine && (s === 3 || s === 4) && !code ? '<div class="note">이 휴대폰에서 주문 QR을 만들 수 없습니다. 주문한 휴대폰에서 열어 주세요.</div>' : ''}
+        ${mine && (s === 3 || s === 4) && !code ? '<div class="note" id="no-code">이 휴대폰에서 주문 QR을 만들 수 없습니다. 주문한 휴대폰에서 열거나, 저장해 둔 <a href="/me/backup">복구 코드를 넣으세요</a>.</div>' : ''}
+        ${payLink ? `<p><a class="button" id="pay-link" href="${esc(payLink)}" target="_blank" rel="noopener">결제하기</a></p>
+          <p class="muted small">가게의 카드 결제창(PG)이 새 창으로 열립니다${local?.total != null ? `. 결제할 음식값: ${won(local.total)}` : ''}. 이미 결제했으면 다시 하지 마세요.</p>` : ''}
         ${Number(o.refundOwedBps) ? `<div class="note">가게가 결제액의 ${Number(o.refundOwedBps) / 100}%를 카드 결제(PG)에서 환불해야 합니다${o.refundMarked ? '(가게가 환불했다고 표시함)' : ''}.</div>` : ''}
         ${items ? `<ul class="lines small">${items.map((x) => `<li><span class="grow">${esc(x.name)}${x.optNames.length ? ` <span class="muted">${esc(x.optNames.join(', '))}</span>` : ''}</span><span class="muted">× ${x.qty}</span><span class="num">${won(x.amount)}</span></li>`).join('')}</ul>
           <div class="total small"><span>합계</span><b>${won(local.total)}</b></div>` : ''}
@@ -433,9 +445,15 @@ async function statusPage(config, reader, storeId, orderId) {
     };
     return s;
   };
-  const s = await draw();
-  // 펼쳐 둔 칸(코드 보기)이 있으면 다시 그리지 않는다
-  if (s < 5) setInterval(() => { if (!document.querySelector('#st details[open]')) draw(); }, 5000);
+  let last = await draw();
+  // 펼쳐 둔 칸(코드 보기)이 있으면 같은 상태일 때는 다시 그리지 않는다(복사하는 중에 접히지 않게).
+  // 상태가 바뀌면(가게가 코드를 확인해 정산 등) 펼쳐 둔 칸이 있어도 다시 그린다(2026-12-01 리허설: 코드를 붙여 넣어 정산했는데 손님 화면이 QR에 멈춤).
+  if (last < 5) setInterval(async () => {
+    if (document.querySelector('#st details[open]')) {
+      try { if (Number((await reader.readOrder(orderId)).status) === last) return; } catch { return; }
+    }
+    try { last = await draw(); } catch {}
+  }, 5000);
 }
 
 // ---------- 계정 옮기기(손님) ----------
@@ -447,7 +465,7 @@ async function moveOutCustomer(config, reader) {
   let storeId = null;
   for (const id of mirrorStores(config)) { try { if ((await reader.relationOf(id, probe.address)) > 0) { storeId = id; break; } } catch {} }
   if (!storeId) { app.innerHTML = '<div class="card"><h1>다른 주소로 옮기기</h1><p>이 주소의 가게에서 음식을 받은(정산한) 주문이 있어야 옮길 수 있습니다. 주문 기록이 없으면 새 주소에서 새로 시작하면 됩니다.</p></div>'; return; }
-  moveOutPage(app, { wallets, acct: await connect(config, reader, w, { storeId }), storeId, who: 'customer' });
+  moveOutPage(app, { wallets, acct: await connect(config, reader, w, { storeId }), storeId, who: 'customer', reader, config });
 }
 
 // ---------- S5 내 주문 ----------
@@ -470,7 +488,33 @@ async function myOrders(config, reader) {
       <td><a href="/s/${o.storeId}/o/${o.orderId}">#${o.orderId}</a>${local[o.orderId]?.total ? `<div class="muted small">${won(local[o.orderId].total)}</div>` : ''}</td><td>${esc(local[o.orderId]?.storeName || `가게 ${o.storeId}`)}</td><td>${STATUS[Number(o.status)]}</td>
       <td>${local[o.orderId] ? `<a href="/s/${o.storeId}/c#${b64urlEncode({ v: 1, lines: local[o.orderId].lines.map((l) => [l.itemId, l.qty, l.optIds]) })}">다시 주문</a>` : ''}</td></tr>`).join('')}</table>` : '<p class="muted">아직 주문이 없습니다.</p>'}
     <p class="muted small">홈 화면에 추가해 두면 다음부터 QR 없이 열 수 있습니다.</p>
+    <p class="small"><a href="/me/backup">주문 QR 복구 코드(다른 휴대폰에서 QR 보기)</a></p>
     <p class="small"><a href="/me/move-out">가게가 주문 페이지 주소를 바꿨으면: 이 계정을 새 주소로 옮기기</a></p></div>`;
+}
+
+// ---------- 주문 QR 복구 코드(작업기록 3.96) ----------
+/** 이 열쇠(씨앗)로 최근 주문(최대 30건)의 QR 코드를 만들 수 있는지. 주문이 없으면 'none'. */
+const codeCheck = (reader, address) => async (root) => {
+  const ids = (await reader.ordersOfCustomer(address, 0, 1000)).map(Number);
+  if (!ids.length) return { state: 'none', text: '아직 주문이 없어 맞춰 볼 코드가 없습니다.' };
+  const from = Math.max(0, ids.length - 30);
+  const orders = await Promise.all(ids.slice(from).map((id) => reader.readOrder(id)));
+  for (let k = orders.length - 1; k >= 0; k--) {
+    if (keccak256(deliveryCode(root, from + k)) !== orders[k].codeHash) continue;
+    return { state: 'ok', text: k === orders.length - 1 ? '최근 주문의 QR을 이 열쇠로 만들 수 있습니다.' : `주문 #${ids[from + k]}까지의 QR을 이 열쇠로 만들 수 있습니다(그 뒤 주문은 다른 열쇠로 했습니다).` };
+  }
+  return { state: 'bad', text: '이 열쇠로는 최근 주문의 QR을 만들 수 없습니다. 주문한 기기에서 저장한 복구 코드를 넣으세요.' };
+};
+
+async function customerBackup(config, reader) {
+  const w = wallets.load();
+  if (!w) {
+    app.innerHTML = '<div class="card"><h1>주문 QR 복구 코드</h1><p>이 휴대폰에는 이 주소의 계정이 없습니다. 먼저 <a href="/me">내 주문</a>에서 다른 휴대폰에서 쓰던 패스키를 불러오세요.</p></div>';
+    return;
+  }
+  const { address } = await connect(config, reader, w);
+  app.innerHTML = '<div class="card"><h1>주문 QR 복구 코드</h1><div id="bk"></div><p class="small"><a href="/me">내 주문</a></p></div>';
+  await mountBackup($('#bk'), { wallets, role: 'customer', name: BRAND.name, address, check: codeCheck(reader, address), onRestored: () => location.replace('/me') });
 }
 
 route();

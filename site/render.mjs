@@ -20,6 +20,9 @@ export const BOTS = [
   { token: 'CCBot', kind: 'training' },
 ];
 
+/** https 주소인가(가게가 적은 프로필을 링크로 낼 때). 이 파일은 import를 쓰지 않아 core/order.mjs isHttpsUrl과 같은 검사를 따로 둔다. */
+const isHttps = (u) => { if (typeof u !== 'string' || !/^https:\/\//i.test(u.trim())) return false; try { return new URL(u.trim()).protocol === 'https:'; } catch { return false; } };
+
 export function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -31,8 +34,7 @@ export function won(n) {
   return `${v < 0 ? '-' : ''}${digits}원`;
 }
 
-// "2026-11-28T12:00:00+09:00" → "2026-11-28 12:00 (한국 시간)". 시간대 계산 없이 문자열만 자른다.
-// 이름 뒤 조사(받침 따라 은/는, 이/가 …). 이름 묶음마다 이름이 달라도(플랫픽업·플랫픽업) 문장이 맞게 한다.
+// 이름 뒤 조사(받침 따라 은/는, 이/가 …). 이름 묶음마다 서비스 이름이 달라도 문장이 맞게 한다.
 // 이 파일은 import 없이 그대로 다른 묶음에 들어가므로(site/build.mjs) 여기에 둔다.
 const JOSA = { 은: ['은', '는'], 는: ['은', '는'], 이: ['이', '가'], 가: ['이', '가'], 을: ['을', '를'], 를: ['을', '를'], 과: ['과', '와'], 와: ['과', '와'], 으로: ['으로', '로'], 로: ['으로', '로'], 이란: ['이란', '란'], 란: ['이란', '란'], 이라는: ['이라는', '라는'], 라는: ['이라는', '라는'], 이다: ['이다', '다'], 다: ['이다', '다'] };
 export function josa(word, particle) {
@@ -45,6 +47,7 @@ export function josa(word, particle) {
   return fin ? pair[0] : pair[1];
 }
 
+// "2026-11-28T12:00:00+09:00" → "2026-11-28 12:00 (한국 시간)". 시간대 계산 없이 문자열만 자른다.
 export function showTime(iso) {
   const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(iso || '');
   return m ? `${m[1]} ${m[2]} (한국 시간)` : String(iso || '');
@@ -78,8 +81,21 @@ export function storeTitle(brand, store) {
   return `${store.menu.seller.name} 포장 직주문 · ${brand.keyword}`;
 }
 
+/** 옵션 묶음에서 고르는 개수(옵션 하나의 수량이 아니다). "0~2개 선택"이 모호하다는 리허설 발견(작업기록 3.74·3.89) */
+export function pickRule(g) {
+  // 체인의 메뉴 본문 값이라 숫자로 바꿔 쓴다(작업기록 3.98). 부르는 쪽도 이스케이프한다.
+  const int = (x) => { const v = Number(x); return Number.isSafeInteger(v) ? v : 0; };
+  const min = int(g.min), max = int(g.max ?? 0);
+  if (min === max) return `꼭 ${max}개 고르기`;
+  if (min === 0) return max === 1 ? '고르지 않아도 됨, 1개까지' : `고르지 않아도 됨, 서로 다른 것 ${max}개까지`;
+  return `서로 다른 것 ${min}~${max}개 고르기`;
+}
+
 export function storeDescription(brand, store) {
-  const top = store.menu.items.slice(0, 3).map((it) => `${it.name} ${won(store.prices[it.id])}`).join(', ');
+  // 메뉴를 모두 넣되 검색 요약 길이(약 160자)를 넘으면 "외 N개"로 줄인다(앞 3개만 나오던 리허설 발견, 작업기록 3.74·3.89)
+  const parts = store.menu.items.map((it) => `${it.name} ${won(store.prices[it.id])}`);
+  let top = parts.join(', ');
+  for (let n = parts.length - 1; n >= 1 && top.length > 110; n--) top = `${parts.slice(0, n).join(', ')} 외 ${parts.length - n}개`;
   return `${store.menu.seller.name} 포장 직주문 메뉴와 가격: ${top}. ${brand.keyword}(${brand.tagline}).${store.test ? ' 노출 시험용 가상 가게라 주문할 수 없다.' : ''}`;
 }
 
@@ -113,7 +129,7 @@ export function renderBody(brand, config, store) {
   const s = m.seller;
   const base = config.baseUrl.replace(/\/$/, '');
   const pageUrl = base + storePath(store);
-  const none = store.test ? '없음(시험용 가상 가게)' : '없음';
+  const none = store.test ? '없음(시험용 가상 가게)' : '가게가 적지 않음'; // "없음"은 신고·등록이 없다는 뜻으로 읽혀 바꿨다(리허설 발견, 작업기록 3.74·3.89)
 
   const rows = m.items.map((it) => {
     const groups = optGroupsOf(store, it).map((g) => g.name).join(', ') || '없음';
@@ -122,9 +138,9 @@ export function renderBody(brand, config, store) {
   }).join('');
 
   const optRows = m.optGroups.flatMap((g) => g.opts.map((o, i) =>
-    `<tr><td>${i === 0 ? esc(g.name) : ''}</td><td>${esc(o.name)}</td><td class="num">+${won(store.optPrices[o.id])}</td><td>${i === 0 ? `${g.min}~${g.max}개 선택` : ''}</td></tr>`)).join('');
+    `<tr><td>${i === 0 ? esc(g.name) : ''}</td><td>${esc(o.name)}</td><td class="num">+${won(store.optPrices[o.id])}</td><td>${i === 0 ? esc(pickRule(g)) : ''}</td></tr>`)).join('');
 
-  const profiles = Object.entries(m.profiles || {}).filter(([, u]) => u);
+  const profiles = Object.entries(m.profiles || {}).filter(([, u]) => isHttps(u)); // https 주소만 링크로(작업기록 3.98)
   const profileList = profiles.length
     ? `<ul>${profiles.map(([k, u]) => `<li>${esc(k)}: <a href="${esc(u)}" rel="me">${esc(u)}</a></li>`).join('')}</ul>`
     : `<p>등록된 공식 프로필이 없다.</p>`;
@@ -231,7 +247,7 @@ export function jsonLd(brand, config, store) {
     },
   };
   if (m.seller.tel) data.telephone = m.seller.tel;
-  const same = Object.values(m.profiles || {}).filter(Boolean);
+  const same = Object.values(m.profiles || {}).filter(isHttps);
   if (same.length) data.sameAs = same;
   return JSON.stringify(data).replace(/</g, '\\u003c');
 }

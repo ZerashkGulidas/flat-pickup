@@ -76,6 +76,8 @@ export function hm(ts, nowMs = Date.now()) {
  *  우리가 직접 쓴 한국어 문장은 그대로 둔다. 원문은 errHtml의 "자세한 오류"에 접어 둔다. */
 export function friendly(e) {
   const raw = String(e?.shortMessage || e?.message || e || '');
+  // 요청은 보냈는데 결과(영수증)를 기다리다 시간이 지났다. 이미 처리됐을 수 있어 다시 누르기 전에 확인하게 한다(작업기록 3.98).
+  if (/Timed out while waiting for User Operation|UserOperationReceiptNotFound|could not be found\. The User Operation/i.test(raw)) return '보낸 요청의 결과를 아직 확인하지 못했습니다. 이미 처리됐을 수 있으니 다시 누르기 전에 "내 주문"(가게는 주문 화면)을 새로 고쳐 먼저 확인하세요.';
   if (e?.name === 'NotAllowedError' || /not allowed|timed out or was not allowed|NotAllowedError|AbortError/i.test(raw)) return '지문·얼굴 인증이 끝나지 않았습니다. 다시 눌러 주세요.';
   if (/Failed to fetch|NetworkError|network error|fetch failed|ECONN|timeout|timed out|시간 초과/i.test(raw)) return '연결이 불안정합니다. 잠시 뒤 다시 눌러 주세요.';
   if (/[가-힣]/.test(raw) && !/0x[0-9a-fA-F]{8}/.test(raw)) return raw;

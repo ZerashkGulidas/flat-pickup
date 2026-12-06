@@ -84,6 +84,36 @@
         "skill/flat-pickup/SKILL.md": "67f0a5e79b332c1c9f48cd9a960cf25ac5ea962fb5cc5caaeb76c8baa47e34f3",
         "skill/flat-pickup/near.mjs": "a59164eb2c6428e306d249c9c322e54f92432031599dcc6311504e28919fbab2"
       }
+    },
+    {
+      "date": "2026-12-01",
+      "chainId": 84532,
+      "registry": "0x0132f15b144abfe42704b156526739141e5d6c83",
+      "files": {
+        "instructions.txt": "392f2ff58fdafff5b6ca6372d048e4032770bba657d9b871f18e47d8a45f8a2d",
+        "skill/flat-pickup/SKILL.md": "22ecd2f07753a850dc0ddb27351d6c020a0a38fa936faeffbcead8207201844a",
+        "skill/flat-pickup/near.mjs": "a59164eb2c6428e306d249c9c322e54f92432031599dcc6311504e28919fbab2"
+      }
+    },
+    {
+      "date": "2026-12-06",
+      "chainId": 84532,
+      "registry": "0x0132f15b144abfe42704b156526739141e5d6c83",
+      "files": {
+        "instructions.txt": "392f2ff58fdafff5b6ca6372d048e4032770bba657d9b871f18e47d8a45f8a2d",
+        "skill/flat-pickup/SKILL.md": "22ecd2f07753a850dc0ddb27351d6c020a0a38fa936faeffbcead8207201844a",
+        "skill/flat-pickup/near.mjs": "bcf3879b1aef75212ee0e171f8055f111e5b38eb25b37f5116f911db29e07565"
+      }
+    },
+    {
+      "date": "2026-12-06",
+      "chainId": 84532,
+      "registry": "0x90a48a852cd81fd6b5e05b0d5d7e5b8d1ad1e35a",
+      "files": {
+        "instructions.txt": "dece68220e48492748dddb3ac7ec4194125a314b8418243bfe8a601188ab946a",
+        "skill/flat-pickup/SKILL.md": "d181ba8e236da83190b9bdfc5e2c9650b952c3c70dd575b67e2808782ec3cfa7",
+        "skill/flat-pickup/near.mjs": "1d0aa378d259e9c8b5b938ef84cb7bb040e319444053da75c515ec076c959273"
+      }
     }
   ]
 }

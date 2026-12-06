@@ -6,7 +6,7 @@
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url'; // Windows 경로(드라이브 문자·한글 폴더)도 맞게 바꾼다
+import { fileURLToPath, pathToFileURL } from 'node:url'; // Windows 경로(드라이브 문자·한글 폴더)도 맞게 바꾼다
 import { createRequire } from 'node:module';
 import { createPublicClient, createWalletClient, http, parseEther } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
@@ -31,7 +31,7 @@ export const MVP_BOUNDS = {
 };
 // 로컬 가게 금고 한도(예시값). Base 배포 값은 가스 가격을 보고 다시 정한다.
 export const LOCAL_LIMITS = {
-  perAccountDaily: 20, storeDailyBudget: parseEther('1'), maxCostPerOp: parseEther('0.05'), maxFeePerGas: 50_000_000_000n, maxCalls: 6,
+  perAccountDaily: 20, orderKeyDaily: 300, storeDailyBudget: parseEther('1'), storeReserve: parseEther('0.2'), maxCostPerOp: parseEther('0.05'), maxFeePerGas: 50_000_000_000n, maxPriorityFeePerGas: 50_000_000_000n, maxPreVerificationGas: 2_000_000, maxCalls: 6,
 };
 
 /**
@@ -147,13 +147,14 @@ export async function startLocal({ rpcPort = 8645, bundlerPort = 4337, quiet = f
 
   say('번들러(alto) 시작…');
   const bundlerUrl = `http://127.0.0.1:${bundlerPort}`;
-  const alto = spawn(process.execPath, [altoBin(),
+  // 시험이 체인 시간을 앞으로 돌려도 alto가 금고의 유효 시각을 체인 시각으로 보게 한다(scripts/alto-chain-clock.mjs).
+  const alto = spawn(process.execPath, ['--import', pathToFileURL(path.join(ROOT, 'scripts', 'alto-chain-clock.mjs')).href, altoBin(),
     '--rpc-url', rpc, '--entrypoints', ENTRY_POINT,
     '--executor-private-keys', ALTO_EXECUTOR, '--utility-private-key', ALTO_UTILITY,
     '--safe-mode', 'false', // anvil은 ERC-7562 추적(JS tracer)을 지원하지 않는다. 규칙 검사는 공개 번들러 시험으로 미룬다
     '--port', String(bundlerPort), '--enable-cors', 'true', '--log-level', process.env.ZO_ALTO_LOG || 'warn',
     '--min-entity-stake', '1', '--min-entity-unstake-delay', '1',
-  ], { stdio: quiet && !process.env.ZO_ALTO_LOG ? 'ignore' : ['ignore', 'inherit', 'inherit'] });
+  ], { stdio: quiet && !process.env.ZO_ALTO_LOG ? 'ignore' : ['ignore', 'inherit', 'inherit'], env: { ...process.env, ZO_CHAIN_CLOCK_RPC: rpc } });
   await waitFor(async () => {
     const r = await fetch(bundlerUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_supportedEntryPoints', params: [] }) });
     const j = await r.json();

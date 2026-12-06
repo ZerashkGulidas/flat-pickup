@@ -34,10 +34,12 @@ async function ctx(request, env) {
   const [raw, brand] = await Promise.all([asset(request, env, '/mirror.json'), asset(request, env, '/brand.json')]);
   const origin = new URL(request.url).origin;
   const reader = makeReader(raw, { batch: true });
-  // 설정에 가게번호가 없으면 체인에서 찾는다. 못 읽으면 다루는 가게가 없는 것으로 둔다(가게 경로는 체인을 다시 읽다 503이 된다).
+  // 설정에 가게번호가 없으면 체인에서 찾는다. 못 읽으면 storesUnknown으로 알린다: "다루지 않는 가게"(404)가 아니라
+  // 잠시 뒤 다시 오라는 503을 낸다(RPC 장애로 검색엔진이 가게 페이지를 빼지 않게, 작업기록 3.98).
   let stores = [];
-  try { stores = await resolveMirrorStores(raw, reader, origin, { negativeMs: 30_000 }); } catch {}
-  return { config: withMirrorStores(raw, stores), brand, reader, origin };
+  let storesUnknown = false;
+  try { stores = await resolveMirrorStores(raw, reader, origin, { negativeMs: 30_000 }); } catch { storesUnknown = true; }
+  return { config: withMirrorStores(raw, stores), brand, reader, origin, storesUnknown };
 }
 
 /** 한국 시간 ISO 글("2026-11-28T12:00:00+09:00"). 렌더러가 글자만 잘라 쓴다. */
@@ -84,6 +86,12 @@ const notServed = (sub) => (sub === 'agent.txt'
   ? new Response('이 미러가 다루지 않는 가게입니다', { status: 404 })
   : notFound('이 미러가 다루지 않는 가게입니다.'));
 
+const chainDown = () => new Response('체인을 읽지 못했습니다. 잠시 뒤 다시 시도하세요.', { status: 503, headers: { 'retry-after': '120', 'cache-control': 'no-store' } });
+
+/** 다루는 가게가 아닐 때: 체인을 못 읽어 모르는 것이면 503, 아니면 404. */
+const notServedOr503 = (c, request, env, sub) => (!c.storesUnknown ? notServed(sub)
+  : sub === 'agent.txt' || sub === 'sitemap.xml' ? chainDown() : unavailable(request, env));
+
 // 가게 감시 ①(작업기록 3.45): 가게 페이지·글 판을 그리며 대기 중인 보안 칸·암호화 키 변경을 보면, 지금 적용 중인 알림 칸으로
 // 사장에게 하루 한 번 알린다(core/alert.mjs). 응답은 기다리지 않는다.
 function watch(raw, origin, exec, brand, reader) {
@@ -94,7 +102,7 @@ function watch(raw, origin, exec, brand, reader) {
 
 async function storeRoute(request, env, id, sub, exec) {
   const c = await ctx(request, env);
-  if (!servesStore(c.config, id)) return notServed(sub);
+  if (!servesStore(c.config, id)) return notServedOr503(c, request, env, sub);
   try {
     if (sub === 'agent.txt') {
       const raw = await c.reader.readStore(id);
@@ -112,7 +120,7 @@ async function storeRoute(request, env, id, sub, exec) {
     return new Response(html, { headers: { 'content-type': HTML, 'cache-control': 'public, max-age=60', [RENDER_HEADER]: 'mirror' } });
   } catch (e) {
     if (await missingStore(c.reader, id)) return sub === 'agent.txt' ? new Response('없는 가게입니다', { status: 404 }) : notFound('없는 가게입니다.');
-    if (sub === 'agent.txt') return new Response('체인을 읽지 못했습니다. 잠시 뒤 다시 시도하세요.', { status: 503, headers: { 'retry-after': '120' } });
+    if (sub === 'agent.txt') return chainDown();
     return unavailable(request, env);
   }
 }
@@ -127,7 +135,7 @@ async function notifyRoute(request, env, exec) {
   const c = await ctx(request, env);
   let o;
   try { o = await c.reader.readOrder(orderId); } catch { return new Response('체인을 읽지 못했습니다', { status: 503 }); }
-  if (!servesStore(c.config, Number(o.storeId))) return new Response('이 미러가 다루지 않는 가게입니다', { status: 404 });
+  if (!servesStore(c.config, Number(o.storeId))) return c.storesUnknown ? new Response('체인을 읽지 못했습니다', { status: 503 }) : new Response('이 미러가 다루지 않는 가게입니다', { status: 404 });
   if (![1, 2].includes(Number(o.status))) return new Response('새 주문이 아닙니다', { status: 409 });
   const key = `${c.origin}/__zo/notify/${orderId}`;
   if (pushedHere.has(key)) return new Response(null, { status: 204 });
@@ -162,7 +170,9 @@ async function homeRoute(request, env) {
   const esc = (t) => String(t ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
   const status = ids.length
     ? `<p>상태: 배포 정상. 이 미러는 가게 ${ids.map((id) => `${id}${names[id] ? `(${esc(names[id])})` : ''}`).join(', ')}을 다룬다.</p><ul>${ids.map((id) => `<li>가게 페이지: <a href="${c.origin}/s/${id}/">${c.origin}/s/${id}/</a></li>`).join('')}</ul>`
-    : '<p>상태: 배포 정상. 아직 이 미러에 연결된 가게가 없다. 가게 사장은 휴대폰으로 /store를 열어 등록한다.</p>';
+    : c.storesUnknown
+      ? '<p>상태: 배포 정상. 체인을 읽지 못해 이 미러에 연결된 가게를 확인하지 못했다. 잠시 뒤 다시 열어 본다.</p>'
+      : '<p>상태: 배포 정상. 아직 이 미러에 연결된 가게가 없다. 가게 사장은 휴대폰으로 /store를 열어 등록한다.</p>';
   const html = `<!doctype html><html lang="ko"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
 <title>${esc(name)} 가게 주문 페이지 미러</title><link rel="stylesheet" href="/style.css"><main class="card"><h1>${esc(name)} 가게 주문 페이지 미러</h1>
 ${status}<p>가게 웹앱(사장): <a href="${c.origin}/store">${c.origin}/store</a></p>${build ? `<p class="muted">주문 페이지 빌드 해시: <code>${esc(build)}</code></p>` : ''}
@@ -170,39 +180,59 @@ ${status}<p>가게 웹앱(사장): <a href="${c.origin}/store">${c.origin}/store
   return new Response(html, { headers: { 'content-type': HTML, 'cache-control': 'no-store', [RENDER_HEADER]: 'mirror' } });
 }
 
+// 화면(HTML)의 스크립트 정책(작업기록 3.98): 이 미러의 파일(/order.js·/store.js·/sw.js)만 실행한다. 가게가 쓴 글이 화면에 HTML로 끼어들어도
+// 인라인 스크립트·on* 속성·javascript: 링크는 돌지 않는다. 페이지에 있는 인라인 <script>는 ld+json 자료뿐이라 막히지 않는다.
+// 'wasm-unsafe-eval'은 주문 암호화(libsodium)의 WebAssembly용이고, 'unsafe-eval'은 이를 모르는 옛 브라우저(Safari 16 이전 등)가
+// WebAssembly를 막지 않게 둔다. /card.html(대화 안 카드)은 인라인 스크립트를 쓰고 대화창이 따로 정책을 정하므로 빼낸다.
+const CSP = "script-src 'self' 'wasm-unsafe-eval' 'unsafe-eval'; object-src 'none'; base-uri 'none'";
+function withCsp(url, res) {
+  if (url.pathname === '/card.html' || !res.body || res.headers.has('content-security-policy')) return res;
+  if (!/^text\/html/i.test(res.headers.get('content-type') || '')) return res;
+  const out = new Response(res.body, res);
+  out.headers.set('content-security-policy', CSP);
+  return out;
+}
+
 export default {
   async fetch(request, env, exec) {
-    const url = new URL(request.url);
-    if (url.pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) return homeRoute(request, env);
-    // 주문 페이지 껍데기 원본(/index.html)은 리다이렉트 없이 그대로 낸다. Pages는 /index.html을 /로 돌려보내는데(308),
-    // /는 위의 미러 첫 화면이라 페이지 버전 다시 계산(손님 화면 확인 항목, verify-page, 손님 AI)이 다른 파일을 받게 된다(2026-12-01 리허설에서 발견).
-    // _worker.js는 페이지 빌드 목록에 없어 이 줄을 더해도 가게가 체인에 약속한 페이지 버전은 그대로다.
-    if (url.pathname === '/index.html' && (request.method === 'GET' || request.method === 'HEAD')) return env.ASSETS.fetch(new URL('/', url));
-    if (url.pathname === '/notify') {
-      if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: { allow: 'POST' } });
-      return notifyRoute(request, env, exec);
-    }
-    // 원격 MCP. 비교 도구가 받는 다른 앱 가격(손님 관측값)은 응답 계산에만 쓰고 버린다. 요청 본문을 기록하지 않는다(작업기록 3.68).
-    if (url.pathname === '/mcp') {
-      if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
-      if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: { allow: 'POST', ...CORS } });
-      const cardHtml = async () => { const r = await env.ASSETS.fetch(new URL('/card.html', request.url)); if (!r.ok) throw new Error('카드 파일이 없습니다'); return r.text(); };
-      const out = await makeMcpHandler({ ...(await ctx(request, env)), cardHtml })(await request.json());
-      if (!out) return new Response(null, { status: 202, headers: CORS });
-      return new Response(JSON.stringify(out), { headers: { 'content-type': 'application/json', ...CORS } });
-    }
-    const s = url.pathname.match(/^\/s\/(\d+)(\/(sitemap\.xml|agent\.txt)?)?$/);
-    if (s && (request.method === 'GET' || request.method === 'HEAD')) {
-      if (!s[2]) return Response.redirect(`${url.origin}${url.pathname}/${url.search}`, 308);
-      return storeRoute(request, env, Number(s[1]), s[3], exec);
-    }
-    const res = await env.ASSETS.fetch(request);
-    if (res.status !== 404) return res;
-    // 껍데기는 /와 /store로 받는다. Pages는 /index.html·/store.html을 확장자 없는 주소로 돌려보낸다(2차).
-    const sp = url.pathname.match(/^\/s\/(\d+)\//);
-    if (sp && !servesStore((await ctx(request, env)).config, Number(sp[1]))) return notServed();
-    if (/^\/(s\/|me$|me\/)/.test(url.pathname)) return env.ASSETS.fetch(new URL('/', url));
-    if (/^\/store(\/|$)/.test(url.pathname)) return env.ASSETS.fetch(new URL('/store', url));
-    return res;
+    return withCsp(new URL(request.url), await route(request, env, exec));
   },
 };
+
+async function route(request, env, exec) {
+  const url = new URL(request.url);
+  if (url.pathname === '/' && (request.method === 'GET' || request.method === 'HEAD')) return homeRoute(request, env);
+  // 주문 페이지 껍데기 원본(/index.html)은 리다이렉트 없이 그대로 낸다. Pages는 /index.html을 /로 돌려보내는데(308),
+  // /는 위의 미러 첫 화면이라 페이지 버전 다시 계산(손님 화면 확인 항목, verify-page, 손님 AI)이 다른 파일을 받게 된다(2026-12-01 리허설에서 발견).
+  // _worker.js는 페이지 빌드 목록에 없어 이 줄을 더해도 가게가 체인에 약속한 페이지 버전은 그대로다.
+  if (url.pathname === '/index.html' && (request.method === 'GET' || request.method === 'HEAD')) return env.ASSETS.fetch(new URL('/', url));
+  if (url.pathname === '/notify') {
+    if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: { allow: 'POST' } });
+    return notifyRoute(request, env, exec);
+  }
+  // 원격 MCP. 비교 도구가 받는 다른 앱 가격(손님 관측값)은 응답 계산에만 쓰고 버린다. 요청 본문을 기록하지 않는다(작업기록 3.68).
+  if (url.pathname === '/mcp') {
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+    if (request.method !== 'POST') return new Response('Method Not Allowed', { status: 405, headers: { allow: 'POST', ...CORS } });
+    const cardHtml = async () => { const r = await env.ASSETS.fetch(new URL('/card.html', request.url)); if (!r.ok) throw new Error('카드 파일이 없습니다'); return r.text(); };
+    const out = await makeMcpHandler({ ...(await ctx(request, env)), cardHtml })(await request.json());
+    if (!out) return new Response(null, { status: 202, headers: CORS });
+    return new Response(JSON.stringify(out), { headers: { 'content-type': 'application/json', ...CORS } });
+  }
+  const s = url.pathname.match(/^\/s\/(\d+)(\/(sitemap\.xml|agent\.txt)?)?$/);
+  if (s && (request.method === 'GET' || request.method === 'HEAD')) {
+    if (!s[2]) return Response.redirect(`${url.origin}${url.pathname}/${url.search}`, 308);
+    return storeRoute(request, env, Number(s[1]), s[3], exec);
+  }
+  const res = await env.ASSETS.fetch(request);
+  if (res.status !== 404) return res;
+  // 껍데기는 /와 /store로 받는다. Pages는 /index.html·/store.html을 확장자 없는 주소로 돌려보낸다(2차).
+  const sp = url.pathname.match(/^\/s\/(\d+)\//);
+  if (sp) {
+    const c = await ctx(request, env);
+    if (!servesStore(c.config, Number(sp[1]))) return notServedOr503(c, request, env);
+  }
+  if (/^\/(s\/|me$|me\/)/.test(url.pathname)) return env.ASSETS.fetch(new URL('/', url));
+  if (/^\/store(\/|$)/.test(url.pathname)) return env.ASSETS.fetch(new URL('/store', url));
+  return res;
+}

@@ -343,6 +343,41 @@ contract MvpModeTest is Base {
         assertEq(esc.trustedCount(sid), 0, "trusted counts token only");
     }
 
+    // 주문 때 고정한 운영 값(snap)이 가게의 운영 값과 모든 칸에서 같다. placeOrder가 첫 슬롯을 한 번에 쓰므로(작업기록 3.95) 칸마다 다른 값으로 본다.
+    function test_snapshot_allFields() public {
+        Params memory p = Params({
+            acceptWindow: 7 minutes + 1, prepTime: 2 hours + 3, readyGrace: 45 minutes + 5, pickupWindow: 5 hours + 7,
+            disputeWindow: 23 hours + 11, cookFeeBps: 2999, noShowFeeBps: 4997, bondBps: 9991, payments: 6,
+            firstPrepaidOnly: false, maxDaysAhead: 5, arbitrator: address(0)
+        });
+        _snapshotCase(p);
+        p.firstPrepaidOnly = true;
+        p.payments = 7;
+        p.arbitrator = address(0xA7B1);
+        p.maxDaysAhead = 7;
+        p.acceptWindow = 30 minutes;
+        _snapshotCase(p);
+    }
+
+    function _snapshotCase(Params memory p) private {
+        ItemPrice[] memory items = new ItemPrice[](1);
+        items[0] = ItemPrice(1, FOOD);
+        address owner = address(uint160(0x5000 + uint160(p.payments)));
+        vm.prank(owner);
+        uint64 s2 = reg.register(bytes('{"v":1}'), items, new ItemPrice[](0), 2818, bytes32(0), p);
+        vm.prank(address(0xC0FFEE));
+        uint64 id = esc.placeOrder(OrderEscrow.PlaceArgs(s2, PG, 0, 0, keccak256("c"), keccak256("k"), 1, 0, hex"00"));
+        assertTrue(keccak256(abi.encode(esc.getOrder(id).snap)) == keccak256(abi.encode(reg.paramsOf(s2))), "snap == params");
+        Params memory q = esc.getOrder(id).snap;
+        assertEq(q.acceptWindow, p.acceptWindow, "acceptWindow");
+        assertEq(q.maxDaysAhead, p.maxDaysAhead, "maxDaysAhead");
+        assertTrue(q.arbitrator == p.arbitrator, "arbitrator");
+        assertTrue(q.firstPrepaidOnly == p.firstPrepaidOnly, "firstPrepaidOnly");
+        // 그 주문의 다른 칸을 건드리지 않았다
+        assertTrue(esc.getOrder(id).customer == address(0xC0FFEE), "customer");
+        assertTrue(esc.getOrder(id).codeHash == keccak256("k"), "codeHash");
+    }
+
     // 3-3: 첫 손님 선결제만(가게 선택, 기본 꺼짐, 켜고 끄기 바로 적용, 작업기록 3.49)
     function test_firstPrepaidOnly_blocksInStoreForNewCustomerOnly() public {
         Params memory p = params(7); // 시험 가게는 7로 등록돼 있다. 결제 방식은 그대로 두고 스위치만 켠다

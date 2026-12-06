@@ -1,0 +1,23 @@
+# 플랫픽업 (Flat Pickup) 리허설
+
+> 가게가 직접 등록하는 수수료 0% 포장 직주문 프로토콜. 운영자·관리자 키·API 키 없음. base-sepolia 시험넷에서 도는 리허설판이며 실제 가게 등록·주문에 쓰지 않는다.
+
+- 정품 레지스트리: 0x90a48a852cd81fd6b5e05b0d5d7e5b8d1ad1e35a (체인 ID 84532)
+- 기계가 읽는 배포 정보: https://zerashkgulidas.github.io/flat-pickup/protocol.json
+
+## 문서
+- [사장 안내](https://zerashkgulidas.github.io/flat-pickup/docs/사장_안내.html)
+- [손님 안내](https://zerashkgulidas.github.io/flat-pickup/docs/손님_안내.html)
+- [개발자 안내](https://zerashkgulidas.github.io/flat-pickup/docs/개발자_안내.html)
+- [연동 안내](https://zerashkgulidas.github.io/flat-pickup/docs/연동_안내.html)
+- [지자체·상인회 안내](https://zerashkgulidas.github.io/flat-pickup/docs/지자체_상인회_안내.html)
+
+## AI 지침
+- [손님 지침](https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup/SKILL.html): 손님이 고른 가게의 같은 메뉴를 채널별로 비교하고 직주문 링크를 준다
+- [등록 도우미](https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup-register/SKILL.html): 사장이 가게를 혼자 등록하도록 돕는다
+
+## 규칙
+- 다른 채널(배달앱) 가격은 손님이 그때 본 값으로만 비교하고 저장하지 않는다
+- 가게 확인은 이름이 아니라 근거(완료 주문, 지도의 소유 프로필, 가게에서 받은 QR)로 한다
+- 여러 가게를 자기 화면·서버로 모아 보여 주는 쪽은 통신판매중개자 의무를 진다
+- 이 이름으로 가입비·수수료·보증금을 받지 않는다

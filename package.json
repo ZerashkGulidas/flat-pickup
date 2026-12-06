@@ -9,6 +9,8 @@
     "compile": "node scripts/compile.mjs",
     "build:contracts": "node scripts/forge.mjs build",
     "test:contracts": "node scripts/forge.mjs test",
+    "contracts:verify": "node scripts/verify-sourcify.mjs",
+    "bundlers:check": "node scripts/bundler-check.mjs probe",
     "mvp:local": "node scripts/mvp-local.mjs",
     "mvp:e2e": "node scripts/mvp-e2e.mjs",
     "mvp:build": "node scripts/build-app.mjs",
@@ -23,7 +25,7 @@
     "guide:verify": "node site/verify-guide.mjs",
     "mvp:card": "node scripts/mvp-card.mjs",
     "page:verify": "node site/verify-page.mjs",
-    "mvp:test": "node scripts/forge.mjs test && node scripts/mvp-e2e.mjs && node scripts/mvp-browser.mjs && node scripts/mvp-browser-store.mjs && node scripts/mvp-agent.mjs && node scripts/mvp-card.mjs && node scripts/mvp-mirror.mjs && node scripts/mvp-near.mjs",
+    "mvp:test": "node scripts/forge.mjs test && node scripts/mvp-bundlers.mjs && node scripts/mvp-menu-form.mjs && node scripts/mvp-backup-code.mjs && node scripts/mvp-order-input.mjs && node scripts/mvp-e2e.mjs && node scripts/mvp-browser.mjs && node scripts/mvp-browser-store.mjs && node scripts/mvp-agent.mjs && node scripts/mvp-card.mjs && node scripts/mvp-mirror.mjs && node scripts/mvp-near.mjs",
     "guide:build": "node site/build.mjs --guide-only"
   },
   "devDependencies": {

@@ -3,7 +3,7 @@
 // 원칙: 가게·메뉴는 사람이 고른다. 금액은 코드가 계산한다. 결제는 손님이 주문 페이지에서 패스키로 승인한다.
 // 미러 규칙(상세본 11.4, 명세 7.2 가게별 미러): 이 미러가 다루는 가게(config.stores, 없으면 config.storeId)만 다룬다. 가게 목록·검색은 없다.
 // 체인의 다른 등록(같은 상호의 사칭 등록 포함)을 번호로 물어도 답하지 않는다(작업기록 3.38).
-import { priceLines, compare, checkSameOrder, conditionNotes, b64urlEncode, won, STATUS, servesStore, declaredMirror } from './order.mjs';
+import { priceLines, compare, checkSameOrder, conditionNotes, b64urlEncode, won, STATUS, servesStore, declaredMirror, mirrorStores, oneLine } from './order.mjs';
 
 // 다른 앱 가격(배민 등 손님 관측값)은 이 가게 서버(미러 함수)를 지나간다. 이 응답 계산에만 쓰고 저장·기록·전달하지 않고 버린다(2026-12-01 사용자 결정, 작업기록 3.68).
 // 이 파일에 관측값을 기록하는 코드(console.log, 저장소 쓰기, 외부 요청)를 넣지 않는다.
@@ -30,13 +30,15 @@ export const conditionsText = (p, brand) => [
 export function agentText(store, origin, brand) {
   const m = store.menu;
   const lines = [];
-  lines.push(`# ${m.seller?.name} — ${brand?.name || ''} 직주문 메뉴 (가게 번호 ${store.storeId}, 메뉴 버전 ${store.menuVersion})`);
+  // 가게가 쓴 글은 한 줄로 접어 넣는다. 줄바꿈으로 "## 에이전트에게" 같은 가짜 단락을 끼워 넣지 못하게(작업기록 3.98).
+  const t = (x, fallback = '') => oneLine(x, 200) || fallback;
+  lines.push(`# ${t(m.seller?.name)} — ${brand?.name || ''} 직주문 메뉴 (가게 번호 ${store.storeId}, 메뉴 버전 ${store.menuVersion})`);
   lines.push(store.active ? '상태: 주문 받는 중(포장)' : '상태: 지금 주문을 받지 않음');
   lines.push('', '## 메뉴 (직주문 가격, 원)');
   for (const it of m.items) {
     const groups = (m.optGroups || []).filter((g) => (it.opt || []).includes(g.id));
-    const opts = groups.map((g) => `${g.name}: ${g.opts.map((o) => `${o.name}(옵션번호 ${o.id}, +${store.optPrices[o.id] || 0})`).join(', ')}`).join(' / ');
-    lines.push(`- 메뉴번호 ${it.id} ${it.name}: ${store.prices[it.id]}${store.soldOut[it.id] ? ' (품절)' : ''}${opts ? ` | 옵션 ${opts}` : ''}`);
+    const opts = groups.map((g) => `${t(g.name)}: ${g.opts.map((o) => `${t(o.name)}(옵션번호 ${o.id}, +${store.optPrices[o.id] || 0})`).join(', ')}`).join(' / ');
+    lines.push(`- 메뉴번호 ${it.id} ${t(it.name)}: ${store.prices[it.id]}${store.soldOut[it.id] ? ' (품절)' : ''}${opts ? ` | 옵션 ${opts}` : ''}`);
   }
   lines.push('', '## 조건', ...conditionsText(store.params, brand).map((t) => `- ${t}`));
   const ph = store.pageHash;
@@ -52,7 +54,7 @@ export function agentText(store, origin, brand) {
     '- 다른 채널(배민 등) 가격은 같은 메뉴·옵션·수량의 결제 직전 총액만 비교한다. 결제 수단 할인은 반영 전이라고 밝힌다.',
     '- 주문 링크 형식: ' + `${origin}/s/${store.storeId}/c#` + '<base64url(JSON)>. JSON은 {"v":1,"lines":[[메뉴번호,수량,[옵션번호...]]],"obs":{"ch":"baemin","src":"gemini","at":"ISO 시각","items":[{"name":"","opts":[],"qty":1}],"total":0,"payMethodDiscount":"excluded"}}',
     '- 링크의 금액은 주문 페이지가 체인 가격표로 다시 계산한다. 손님은 그 화면에서 확인하고 패스키로 승인한다.',
-    '', `판매자: ${m.seller?.name} · 사업자등록번호 ${m.seller?.bizNo} · 통신판매업 ${m.seller?.mailOrderNo} · ${m.seller?.addr} · ${m.seller?.tel || '전화 없음'}`);
+    '', `판매자: ${t(m.seller?.name)} · 사업자등록번호 ${t(m.seller?.bizNo, '없음')} · 통신판매업 ${t(m.seller?.mailOrderNo, '없음')} · ${t(m.seller?.addr, '주소 없음')} · ${t(m.seller?.tel, '전화 없음')}`);
   // 보안 칸(작업기록 3.40): 주소·결제 링크·전화·프로필은 체인의 linksOf에서 읽었다. 바꾸면 7일 뒤 적용된다.
   const sec = store.security;
   if (sec) {
@@ -126,12 +128,29 @@ function cardStore(s) {
  * MCP 요청 하나(JSON-RPC 메시지 또는 묶음)를 처리한다. reader는 core/chain.mjs의 makeReader 결과.
  * cardHtml: 대화 안 카드 HTML을 내는 함수(미러 묶음의 /card.html). 없으면 카드 자원을 내지 않는다.
  */
-export function makeMcpHandler({ config, reader, origin, cardHtml, brand }) {
-  const notServed = (id) => new Error(`이 미러는 가게 ${id}를 다루지 않습니다. 가게의 QR이나 그 가게 페이지의 주소로 연결하세요.`);
+export function makeMcpHandler({ config, reader, origin, cardHtml, brand, storesUnknown = false }) {
+  const notServed = (id) => new Error(storesUnknown
+    ? '체인을 읽지 못해 이 미러가 다루는 가게를 확인하지 못했습니다. 잠시 뒤 다시 시도하세요.'
+    : `이 미러는 가게 ${id}를 다루지 않습니다. 가게의 QR이나 그 가게 페이지의 주소로 연결하세요.`);
+  // 가게 번호를 빼고 부르면 이 미러가 다루는 첫 가게다(설정의 stores, 또는 체인에서 찾은 가게. 작업기록 3.98).
   const storeIdOf = (a) => {
-    const id = Number(a?.storeId ?? config.storeId);
-    if (!servesStore(config, id)) throw notServed(id);
+    const id = Number(a?.storeId ?? mirrorStores(config)[0]);
+    if (!servesStore(config, id)) throw notServed(a?.storeId ?? '(번호 없음)');
     return id;
+  };
+  /** compare_channels·prepare_order 입력 검사. 문제가 있으면 오류 글 목록. */
+  const inputErrors = (a) => {
+    const errors = [];
+    if (!Array.isArray(a.lines) || !a.lines.length) errors.push('lines에 메뉴를 하나 이상 넣으세요');
+    else if (a.lines.some((l) => !l || typeof l !== 'object' || Array.isArray(l))) errors.push('lines의 각 줄은 { itemId, qty, optIds } 객체여야 합니다');
+    else if (a.lines.some((l) => l.optIds != null && !Array.isArray(l.optIds))) errors.push('optIds는 옵션 번호 목록이어야 합니다');
+    const obs = a.observation;
+    if (obs != null) {
+      if (typeof obs !== 'object' || Array.isArray(obs)) errors.push('observation은 객체여야 합니다');
+      else if (!(typeof obs.total === 'number' && Number.isFinite(obs.total) && obs.total >= 0)) errors.push('observation.total(다른 앱 결제 직전 총액)은 0 이상의 숫자여야 합니다');
+      else if (obs.items != null && !Array.isArray(obs.items)) errors.push('observation.items는 [{ name, opts, qty }] 목록이어야 합니다');
+    }
+    return errors;
   };
   const text = (obj, structuredContent) => ({ content: [{ type: 'text', text: typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2) }], ...(structuredContent ? { structuredContent } : {}) });
   // 카드의 보안 정책: 사진만 이 미러에서 받는다. 다른 곳으로의 네트워크 요청은 없다(MCP Apps McpUiResourceCsp).
@@ -147,15 +166,19 @@ export function makeMcpHandler({ config, reader, origin, cardHtml, brand }) {
       { kind: 'menu', storeId: s.storeId, origin, brand: brand?.name || '', store: cardStore(s) });
     }
     if (name === 'compare_channels' || name === 'prepare_order') {
-      const s = await reader.readStore(storeIdOf(a));
-      const lines = (a.lines || []).map((l) => ({ itemId: Number(l.itemId), qty: Number(l.qty || 1), optIds: (l.optIds || []).map(Number) }));
+      const id = storeIdOf(a);
+      const bad = inputErrors(a);
+      if (bad.length) return text({ ok: false, errors: bad });
+      const s = await reader.readStore(id);
+      // 수량이 없으면 1. 0·소수·글자는 1로 바꾸지 않고 priceLines가 오류로 알린다(작업기록 3.98)
+      const lines = a.lines.map((l) => ({ itemId: Number(l.itemId), qty: l.qty == null ? 1 : Number(l.qty), optIds: (l.optIds || []).map(Number) }));
       const priced = priceLines(s, lines);
       if (priced.errors.length) return text({ ok: false, errors: priced.errors });
       const obs = a.observation;
       let result = { direct: priced.total, detail: priced.detail.map((d) => ({ name: d.name, options: d.optNames, qty: d.qty, amount: d.amount })) };
       if (obs) {
         result.observationHandling = '받은 다른 앱 가격은 이 비교 계산에만 썼고 저장·기록하지 않았습니다(폐기).';
-        const same = checkSameOrder(priced.detail, { items: obs.items?.map((i) => ({ qty: i.qty, opts: i.opts || [] })) });
+        const same = checkSameOrder(priced.detail, { items: obs.items?.map((i) => ({ name: i?.name, qty: i?.qty, opts: i?.opts || [] })) });
         result.comparison = same.ok ? { ...compare(priced.total, { total: Number(obs.total) }), other: { channel: obs.channel, total: Number(obs.total), source: obs.source, observedAt: obs.observedAt, payMethodDiscount: '반영 전' } }
           : { verdict: 'mismatch', message: `같은 주문이 아니라 비교하지 않습니다: ${same.reason}` };
       } else {

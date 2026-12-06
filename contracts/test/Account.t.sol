@@ -48,9 +48,13 @@ contract AccountTest is Base {
             address(esc),
             StoreVault.Limits({
                 perAccountDaily: 3,
+                orderKeyDaily: 5,
                 storeDailyBudget: 1 ether,
+                storeReserve: 0.1 ether,
                 maxCostPerOp: 0.05 ether,
                 maxFeePerGas: 100 gwei,
+                maxPriorityFeePerGas: 100 gwei,
+                maxPreVerificationGas: 200_000,
                 maxCalls: 4
             })
         );
@@ -86,7 +90,20 @@ contract AccountTest is Base {
         op.accountGasLimits = bytes32((uint256(1_500_000) << 128) | 1_500_000);
         op.preVerificationGas = 60_000;
         op.gasFees = bytes32((uint256(1 gwei) << 128) | 2 gwei);
-        op.paymasterAndData = abi.encodePacked(address(fund), uint128(200_000), uint128(100_000), payStore);
+        op.paymasterAndData = abi.encodePacked(address(fund), uint128(200_000), uint128(100_000), payStore, today());
+    }
+
+    /// 오늘의 UTC 날짜 번호(가게 금고 paymasterData의 날, 작업기록 3.98)
+    function today() internal view returns (uint32) {
+        return uint32(block.timestamp / 1 days);
+    }
+
+    /// paymasterAndData의 날을 지금 날로 바꾼다(날을 넘긴 뒤 같은 작업을 다시 보낼 때)
+    function redate(PackedUserOperation memory op) internal view {
+        bytes memory p = op.paymasterAndData;
+        require(p.length == 64, "vault paymasterAndData");
+        uint32 d = today();
+        for (uint256 i; i < 4; ++i) p[60 + i] = bytes1(uint8(d >> (8 * (3 - i))));
     }
 
     /// 브라우저 패스키가 만드는 것과 같은 모양의 WebAuthn 서명을 만든다.
@@ -372,9 +389,10 @@ contract AccountTest is Base {
         PackedUserOperation memory op =
             buildOp(STORE_PK, batch(address(reg), abi.encodeCall(StoreRegistry.setActive, (storeId, true))), false);
         sign(STORE_PK, op);
-        expectFail(op, bytes("AA32 paymaster expired or not due")); // 4회째: 다음 날부터 유효(validAfter)
+        expectFail(op, notSponsored(13)); // 4회째: 그날은 대납하지 않는다
 
         skip(1 days);
+        redate(op);
         sign(STORE_PK, op);
         send(op); // 다음 날에는 된다
     }
@@ -406,32 +424,115 @@ contract AccountTest is Base {
         expectFail(op, notSponsored(1)); // maxCost가 작업당 상한보다 먼저 걸린다
     }
 
-    function test_storeDailyBudgetExhausted() public {
-        // 가게 하루 예산 0.007 ETH. 작업 하나의 maxCost는 약 0.0067 ETH(가스 한도 합 336만 × 2 gwei).
-        // 첫 작업이 예약 뒤 실제 비용만 쓰더라도, 같은 날 두 번째 작업은 "쓴 양 + maxCost > 하루 예산"이라 다음 날로 미뤄진다.
-        uint64 storeId = storeRegister();
-        StoreVault small = new StoreVault(
-            ep, address(factory), factory.cloneCodeHash(), address(reg), address(esc),
-            StoreVault.Limits({perAccountDaily: 100, storeDailyBudget: 0.007 ether, maxCostPerOp: 0.007 ether, maxFeePerGas: 100 gwei, maxCalls: 4})
-        );
-        small.deposit{value: 1 ether}(storeId);
-        small.addStake{value: 0.1 ether}(1 days);
+    /// buildOp의 가스 한도 합(검증 150만 + 실행 150만 + 사전 6만 + 페이마스터 20만 + 사후 10만) × 최대 가스 가격 2 gwei.
+    uint256 constant OP_MAX_COST = 3_360_000 * 2 gwei;
 
-        PackedUserOperation memory op1 = buildOp(STORE_PK, batch(address(reg), abi.encodeCall(StoreRegistry.setActive, (storeId, true))), false);
-        op1.paymasterAndData = abi.encodePacked(address(small), uint128(200_000), uint128(100_000), storeId);
-        sign(STORE_PK, op1);
+    /// 하루 상한을 작게 둔 두 번째 금고(같은 팩토리의 계정이면 어느 금고든 대납할 수 있다).
+    function smallVault(uint64 storeId, uint128 budget, uint128 reserve) internal returns (StoreVault v) {
+        v = new StoreVault(
+            ep, address(factory), factory.cloneCodeHash(), address(reg), address(esc),
+            StoreVault.Limits({
+                perAccountDaily: 100,
+                orderKeyDaily: 100,
+                storeDailyBudget: budget,
+                storeReserve: reserve,
+                maxCostPerOp: uint128(OP_MAX_COST),
+                maxFeePerGas: 100 gwei,
+                maxPriorityFeePerGas: 100 gwei,
+                maxPreVerificationGas: 200_000,
+                maxCalls: 4
+            })
+        );
+        v.deposit{value: 1 ether}(storeId);
+        v.addStake{value: 0.1 ether}(1 days);
+    }
+
+    function payWith(PackedUserOperation memory op, StoreVault v, uint64 storeId) internal view {
+        op.paymasterAndData = abi.encodePacked(address(v), uint128(200_000), uint128(100_000), storeId, today());
+    }
+
+    function test_storeDailyBudgetExhausted() public {
+        // 손님 몫 = 하루 예산 - 가게 몫 = 작업 하나의 maxCost + 0.00005 ETH.
+        // 첫 작업이 예약 뒤 실제 비용만 쓰더라도(사후 처리 몫만 0.00011 ETH), 같은 날 두 번째 작업은 "쓴 양 + maxCost > 손님 몫"이라 그날은 거절된다.
+        uint64 storeId = storeRegister();
+        StoreVault small = smallVault(storeId, uint128(OP_MAX_COST + 0.00005 ether), 0);
+
+        PackedUserOperation memory op1 =
+            buildOp(CUSTOMER_PK, batch(address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId)))), true);
+        payWith(op1, small, storeId);
+        sign(CUSTOMER_PK, op1);
         send(op1);
         (, uint128 spent) = small.storeBudget(storeId);
         assertTrue(spent > 0, "first op of the day sponsored");
 
-        PackedUserOperation memory op2 = buildOp(STORE_PK, batch(address(reg), abi.encodeCall(StoreRegistry.setActive, (storeId, true))), false);
-        op2.paymasterAndData = abi.encodePacked(address(small), uint128(200_000), uint128(100_000), storeId);
-        sign(STORE_PK, op2);
-        expectFail(op2, bytes("AA32 paymaster expired or not due"));
+        PackedUserOperation memory op2 =
+            buildOp(CUSTOMER_PK, batch(address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId)))), false);
+        payWith(op2, small, storeId);
+        sign(CUSTOMER_PK, op2);
+        expectFail(op2, notSponsored(14));
 
         skip(1 days);
-        sign(STORE_PK, op2);
+        redate(op2);
+        sign(CUSTOMER_PK, op2);
         send(op2); // 다음 날에는 다시 된다
+    }
+
+    /// 가짜 손님이 그날 손님 몫을 다 써도, 가게는 남겨 둔 몫으로 들어온 주문을 접수한다(작업기록 3.92).
+    function test_storeReserve_customersCannotUseStoreShare() public {
+        uint64 storeId = storeRegister();
+        skip(1 days);
+        setOrderKeyWithPasskey(ORDER_KEY_PK);
+        StoreVault small = smallVault(storeId, uint128(OP_MAX_COST + 0.00005 ether + 0.01 ether), 0.01 ether);
+
+        // 손님 1의 주문은 대납된다(주문 1)
+        PackedUserOperation memory c1 =
+            buildOp(CUSTOMER_PK, batch(address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId)))), true);
+        payWith(c1, small, storeId);
+        sign(CUSTOMER_PK, c1);
+        send(c1);
+        // 다른 손님(새 계정)도 손님 몫이 다 찼으면 그날은 대납되지 않는다
+        uint256 other = CUSTOMER_PK + 1;
+        PackedUserOperation memory c2 =
+            buildOp(other, batch(address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId)))), true);
+        payWith(c2, small, storeId);
+        sign(other, c2);
+        expectFail(c2, notSponsored(14));
+        // 가게의 주문 처리 키 작업은 가게 몫으로 된다
+        PackedUserOperation memory k =
+            buildOrderKeyOp(batch(address(esc), abi.encodeCall(OrderEscrow.accept, (uint64(1), bytes32(0)))));
+        payWith(k, small, storeId);
+        signOrderKey(ORDER_KEY_PK, k);
+        send(k);
+        assertEq(status(1), uint256(OrderEscrow.Status.Accepted));
+    }
+
+    /// 털린 주문 처리 키가 그날 하루 예산을 다 써도, 주인은 패스키로 키를 지울 수 있다(패스키 작업은 하루 예산에 막히지 않는다).
+    function test_ownerPasskeyNotBlockedByStoreBudget() public {
+        uint64 storeId = storeRegister();
+        skip(1 days);
+        setOrderKeyWithPasskey(ORDER_KEY_PK);
+        // 하루 예산 = 작업 하나의 maxCost + 0.00008 ETH, 손님 몫은 정확히 maxCost
+        StoreVault small = smallVault(storeId, uint128(OP_MAX_COST + 0.00008 ether), 0.00008 ether);
+        run(CUSTOMER_PK, address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId))), true); // 주문 1(원래 금고)
+
+        // 키로 실행에서 되돌려질 작업(접수 전 준비 완료)을 보낸다. 첫 작업은 대납되고, 둘째는 예산에 막힌다
+        PackedUserOperation memory k1 = buildOrderKeyOp(batch(address(esc), abi.encodeCall(OrderEscrow.markReady, (uint64(1)))));
+        payWith(k1, small, storeId);
+        signOrderKey(ORDER_KEY_PK, k1);
+        send(k1);
+        PackedUserOperation memory k2 = buildOrderKeyOp(batch(address(esc), abi.encodeCall(OrderEscrow.markReady, (uint64(1)))));
+        payWith(k2, small, storeId);
+        signOrderKey(ORDER_KEY_PK, k2);
+        expectFail(k2, notSponsored(14));
+
+        // 주인의 패스키 작업(키 지우기)은 같은 금고로 그날 대납된다
+        PackedUserOperation memory p =
+            buildOp(STORE_PK, batch(accountOf(STORE_PK), abi.encodeCall(ZeroAccount.setOrderKey, (bytes32(0), bytes32(0)))), false);
+        payWith(p, small, storeId);
+        sign(STORE_PK, p);
+        send(p);
+        (bytes32 x,) = ZeroAccount(payable(accountOf(STORE_PK))).orderKey();
+        assertEq(uint256(x), 0, "owner cleared the key");
     }
 
     function test_constructorRejectsOpAboveBudget() public {
@@ -439,7 +540,25 @@ contract AccountTest is Base {
         vm.expectRevert(StoreVault.BadLimits.selector);
         new StoreVault(
             ep, address(factory), h, address(reg), address(esc),
-            StoreVault.Limits({perAccountDaily: 1, storeDailyBudget: 1 ether, maxCostPerOp: 2 ether, maxFeePerGas: 1 gwei, maxCalls: 1})
+            StoreVault.Limits({perAccountDaily: 1, orderKeyDaily: 1, storeDailyBudget: 1 ether, storeReserve: 0, maxCostPerOp: 2 ether, maxFeePerGas: 1 gwei, maxPriorityFeePerGas: 1 gwei, maxPreVerificationGas: 200_000, maxCalls: 1})
+        );
+        // 손님 몫(하루 예산 - 가게 몫)이 작업 하나의 최대 비용보다 작다
+        vm.expectRevert(StoreVault.BadLimits.selector);
+        new StoreVault(
+            ep, address(factory), h, address(reg), address(esc),
+            StoreVault.Limits({perAccountDaily: 1, orderKeyDaily: 1, storeDailyBudget: 1 ether, storeReserve: 0.6 ether, maxCostPerOp: 0.5 ether, maxFeePerGas: 1 gwei, maxPriorityFeePerGas: 1 gwei, maxPreVerificationGas: 200_000, maxCalls: 1})
+        );
+        // 가게 몫이 하루 예산 전체다
+        vm.expectRevert(StoreVault.BadLimits.selector);
+        new StoreVault(
+            ep, address(factory), h, address(reg), address(esc),
+            StoreVault.Limits({perAccountDaily: 1, orderKeyDaily: 1, storeDailyBudget: 1 ether, storeReserve: 1 ether, maxCostPerOp: 0, maxFeePerGas: 1 gwei, maxPriorityFeePerGas: 1 gwei, maxPreVerificationGas: 200_000, maxCalls: 1})
+        );
+        // 주문 처리 키 횟수 0
+        vm.expectRevert(StoreVault.BadLimits.selector);
+        new StoreVault(
+            ep, address(factory), h, address(reg), address(esc),
+            StoreVault.Limits({perAccountDaily: 1, orderKeyDaily: 0, storeDailyBudget: 1 ether, storeReserve: 0, maxCostPerOp: 1 ether, maxFeePerGas: 1 gwei, maxPriorityFeePerGas: 1 gwei, maxPreVerificationGas: 200_000, maxCalls: 1})
         );
     }
 
@@ -779,21 +898,22 @@ contract AccountTest is Base {
     }
 
     /// 털린 기기 키가 하루 대납 횟수를 다 써도 주인의 패스키 작업(키 지우기)은 그날 대납된다.
+    /// 주문 처리 키의 하루 횟수(orderKeyDaily 5)는 계정당 횟수(perAccountDaily 3)와 따로다(작업기록 3.92).
     function test_orderKey_quotaIsSeparateFromPasskey() public {
         uint64 storeId = storeRegister();
         skip(1 days);
         setOrderKeyWithPasskey(ORDER_KEY_PK);
-        // 실행에서 되돌려질 작업(접수 전 주문의 준비 완료)을 하루 상한(3회)까지 보낸다. 그 가게 주문이라 금고가 대납한다.
+        // 실행에서 되돌려질 작업(접수 전 주문의 준비 완료)을 키 하루 상한(5회)까지 보낸다. 계정당 횟수(3회)를 넘어도 된다.
         run(CUSTOMER_PK, address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId))), true);
-        for (uint256 i; i < 3; ++i) {
+        for (uint256 i; i < 5; ++i) {
             runWithOrderKey(ORDER_KEY_PK, address(esc), abi.encodeCall(OrderEscrow.markReady, (uint64(1))));
         }
         (, uint32 okCount) = fund.orderKeyUse(accountOf(STORE_PK));
-        assertEq(okCount, 3, "order key quota used");
+        assertEq(okCount, 5, "order key quota used");
         // 키 작업은 그날 더 대납되지 않는다
         PackedUserOperation memory op = buildOrderKeyOp(batch(address(esc), abi.encodeCall(OrderEscrow.markReady, (uint64(1)))));
         signOrderKey(ORDER_KEY_PK, op);
-        expectFail(op, bytes("AA32"));
+        expectFail(op, notSponsored(13));
         // 주인은 패스키로 키를 지울 수 있다(패스키 nonce 열·패스키 하루 횟수는 그대로)
         setOrderKeyWithPasskey(0);
         (bytes32 x,) = ZeroAccount(payable(accountOf(STORE_PK))).orderKey();
@@ -808,5 +928,326 @@ contract AccountTest is Base {
         new ZeroAccount(ep, address(reg), address(0), address(fund));
         vm.expectRevert(abi.encodeWithSelector(ZeroAccount.CallNotAllowed.selector, uint256(0)));
         new ZeroAccount(ep, address(reg), address(esc), address(0));
+    }
+
+    // ---------- 금고 회계와 계정 찾기 가로채기(작업기록 3.98) ----------
+
+    function sendMany(PackedUserOperation[] memory ops) internal {
+        ep.handleOps(ops, bundler);
+    }
+
+    function expectFailMany(PackedUserOperation[] memory ops, bytes memory needle) internal {
+        try ep.handleOps(ops, bundler) {
+            revert("expected failure");
+        } catch (bytes memory err) {
+            assertTrue(contains(err, needle), "unexpected revert reason");
+        }
+    }
+
+    /// 같은 손님의 주문 작업 n개(nonce 차례대로, 첫 작업이 계정을 만든다)
+    function customerOps(uint256 pk, uint64 storeId, uint256 n, StoreVault v) internal view returns (PackedUserOperation[] memory ops) {
+        ops = new PackedUserOperation[](n);
+        uint256 nonce0 = ep.getNonce(accountOf(pk), 0);
+        for (uint256 i; i < n; ++i) {
+            ops[i] = buildOp(pk, batch(address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId)))), nonce0 == 0 && i == 0);
+            ops[i].nonce = nonce0 + i;
+            payWith(ops[i], v, storeId);
+            sign(pk, ops[i]);
+        }
+    }
+
+    /// 스스로 번들러가 되어 한 묶음에 작업을 여럿 넣어도 계정당 하루 횟수를 넘지 못한다(전에는 사후 처리에서만 세어 다 통과했다).
+    function test_vault_oneBundleCannotExceedAccountDaily() public {
+        uint64 storeId = storeRegister();
+        expectFailMany(customerOps(CUSTOMER_PK, storeId, 4, fund), notSponsored(13)); // 하루 3회
+        sendMany(customerOps(CUSTOMER_PK, storeId, 3, fund));
+        (, uint32 count) = fund.accountUse(accountOf(CUSTOMER_PK));
+        assertEq(count, 3, "three counted");
+    }
+
+    /// 여러 손님 계정을 한 묶음에 넣어도 손님 몫(하루 대납액 - 가게 몫)을 넘지 못한다.
+    function test_vault_oneBundleCannotExceedCustomerShare() public {
+        uint64 storeId = storeRegister();
+        StoreVault small = smallVault(storeId, uint128(OP_MAX_COST + OP_MAX_COST / 2), 0);
+        PackedUserOperation[] memory ops = new PackedUserOperation[](2);
+        ops[0] = customerOps(CUSTOMER_PK, storeId, 1, small)[0];
+        ops[1] = customerOps(CUSTOMER_PK + 1, storeId, 1, small)[0];
+        expectFailMany(ops, notSponsored(14));
+        PackedUserOperation[] memory one = new PackedUserOperation[](1);
+        one[0] = ops[0];
+        sendMany(one);
+    }
+
+    function capVault(uint64 storeId, uint128 maxPriority, uint32 maxPvg) internal returns (StoreVault v) {
+        v = new StoreVault(
+            ep, address(factory), factory.cloneCodeHash(), address(reg), address(esc),
+            StoreVault.Limits({
+                perAccountDaily: 100,
+                orderKeyDaily: 100,
+                storeDailyBudget: 1 ether,
+                storeReserve: 0,
+                maxCostPerOp: 0.05 ether,
+                maxFeePerGas: 100 gwei,
+                maxPriorityFeePerGas: maxPriority,
+                maxPreVerificationGas: maxPvg,
+                maxCalls: 4
+            })
+        );
+        v.deposit{value: 1 ether}(storeId);
+        v.addStake{value: 0.1 ether}(1 days);
+    }
+
+    /// 스스로 번들러가 된 사람이 가스비를 부풀려 금고 돈을 챙기지 못하게: 우선 수수료·preVerificationGas 상한.
+    function test_vault_gasValueCaps() public {
+        uint64 storeId = storeRegister();
+        StoreVault v = capVault(storeId, 0.5 gwei, 100_000);
+        PackedUserOperation memory op = customerOps(CUSTOMER_PK, storeId, 1, v)[0];
+        expectFail(op, notSponsored(15)); // buildOp의 우선 수수료 1 gwei
+
+        op.gasFees = bytes32((uint256(0.5 gwei) << 128) | 2 gwei);
+        op.preVerificationGas = 100_001;
+        sign(CUSTOMER_PK, op);
+        expectFail(op, notSponsored(16));
+
+        op.preVerificationGas = 60_000;
+        sign(CUSTOMER_PK, op);
+        uint256 vault0 = v.vaultOf(storeId);
+        uint256 dep0 = v.balance();
+        send(op);
+        uint256 booked = vault0 - v.vaultOf(storeId);
+        assertTrue(booked >= dep0 - v.balance(), "vault books at least the real cost");
+    }
+
+    /// 사후 처리 가스 한도를 아주 작게 두어 사후 처리를 실패시켜도(EntryPoint v0.8은 다시 부르지 않는다) 횟수·대납액이 검증 때 이미
+    /// 적혀 있고, 금고는 최대 비용을 뗀 채로 남는다(실제보다 더 뗀 쪽). 전에는 횟수가 안 올라 하루 상한 없이 금고 장부를 비울 수 있었다.
+    function test_vault_postOpFailureKeepsBooking() public {
+        uint64 storeId = storeRegister();
+        StoreVault v = capVault(storeId, 1 gwei, 100_000);
+        uint256 vault0 = v.vaultOf(storeId);
+        uint256 dep0 = v.balance();
+        PackedUserOperation memory op = customerOps(CUSTOMER_PK, storeId, 1, v)[0];
+        op.paymasterAndData = abi.encodePacked(address(v), uint128(200_000), uint128(1), storeId, today());
+        sign(CUSTOMER_PK, op);
+        send(op);
+        (, uint32 count) = v.accountUse(accountOf(CUSTOMER_PK));
+        assertEq(count, 1, "counted at validation");
+        (, uint128 spent) = v.storeBudget(storeId);
+        uint256 booked = vault0 - v.vaultOf(storeId);
+        assertEq(uint256(spent), booked, "daily budget keeps the whole reservation");
+        assertTrue(booked > dep0 - v.balance(), "vault booked more than the real cost");
+        assertTrue(v.vaultOf(storeId) <= v.balance(), "vaults never exceed the EntryPoint deposit");
+        // 사후 처리가 겨우 돌 만큼의 한도여도 장부는 실제 비용 이상을 뗀다(POSTOP_OVERHEAD)
+        op = customerOps(CUSTOMER_PK, storeId, 1, v)[0];
+        op.paymasterAndData = abi.encodePacked(address(v), uint128(200_000), uint128(12_000), storeId, today());
+        sign(CUSTOMER_PK, op);
+        vault0 = v.vaultOf(storeId);
+        dep0 = v.balance();
+        send(op);
+        (, count) = v.accountUse(accountOf(CUSTOMER_PK));
+        assertEq(count, 2);
+        assertTrue(vault0 - v.vaultOf(storeId) >= dep0 - v.balance(), "small postOp limit still books at least the real cost");
+    }
+
+    /// paymasterData의 날: 기록보다 이른 날은 거절(17), 아직 오지 않은 날과 지난 날은 EntryPoint가 시각으로 거절한다.
+    function test_vault_dayMustBeToday() public {
+        uint64 storeId = storeRegister();
+        skip(3 days);
+        run(CUSTOMER_PK, address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId))), true); // 기록이 오늘에 닿음
+        uint32 d = today();
+        PackedUserOperation memory op =
+            buildOp(CUSTOMER_PK, batch(address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId)))), false);
+        op.paymasterAndData = abi.encodePacked(address(fund), uint128(200_000), uint128(100_000), storeId, d - 1);
+        sign(CUSTOMER_PK, op);
+        expectFail(op, notSponsored(17));
+        op.paymasterAndData = abi.encodePacked(address(fund), uint128(200_000), uint128(100_000), storeId, d + 1);
+        sign(CUSTOMER_PK, op);
+        expectFail(op, bytes("AA32 paymaster expired or not due")); // 내일 몫을 오늘 쓰지 못한다
+        // 다른 손님(기록 없음)이 지난 날을 적어도 그 날의 끝이 지났으므로 거절된다
+        uint256 other = CUSTOMER_PK + 1;
+        op = buildOp(other, batch(address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId)))), true);
+        op.paymasterAndData = abi.encodePacked(address(fund), uint128(200_000), uint128(100_000), storeId, d);
+        skip(1 days);
+        sign(other, op);
+        expectFail(op, bytes("AA32 paymaster expired or not due"));
+        redate(op);
+        sign(other, op);
+        send(op);
+    }
+
+    /// 손님이 주문 처리 키용 nonce 열(0xd0)을 써도 하루 횟수를 따로 받지 않는다(손님 기록에 센다).
+    function test_vault_customerOrderKeyNonceCountsAsCustomer() public {
+        uint64 storeId = storeRegister();
+        PackedUserOperation memory op = customerOps(CUSTOMER_PK, storeId, 1, fund)[0];
+        send(op);
+        op = buildOp(CUSTOMER_PK, batch(address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId)))), false);
+        op.nonce = ep.getNonce(op.sender, uint192(0xd0));
+        sign(CUSTOMER_PK, op);
+        send(op);
+        (, uint32 count) = fund.accountUse(accountOf(CUSTOMER_PK));
+        (, uint32 okCount) = fund.orderKeyUse(accountOf(CUSTOMER_PK));
+        assertEq(count, 2, "both counted as customer ops");
+        assertEq(okCount, 0, "no separate order-key count for customers");
+    }
+
+    /// 남의 공개키로 setSigner를 불러 계정 찾기(accountOf)를 가로채지 못한다. createAccount(그 키)로 빈 계정을 만들어도 마찬가지다.
+    function test_factory_accountOfNotHijacked() public {
+        uint64 storeId = storeRegister();
+        run(CUSTOMER_PK, address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId))), true);
+        address victimCustomer = accountOf(CUSTOMER_PK);
+        address storeAcct = accountOf(STORE_PK);
+        // 공격자 계정
+        (bytes32 ax, bytes32 ay) = key(0xBAD);
+        ZeroAccount attacker = ZeroAccount(payable(factory.createAccount(ax, ay)));
+
+        // 1) 원래 주소의 계정이 쓰는 키
+        (bytes32 cx, bytes32 cy) = key(CUSTOMER_PK);
+        vm.prank(address(attacker));
+        vm.expectRevert(ZeroAccountFactory.KeyInUse.selector);
+        attacker.setSigner(cx, cy);
+        assertTrue(factory.accountOf(cx, cy) == victimCustomer, "customer still found");
+
+        // 2) 가게가 옮겨 간 새 키
+        skip(1 days);
+        (bytes32 nx, bytes32 ny) = key(NEW_STORE_PK);
+        run(STORE_PK, storeAcct, abi.encodeCall(ZeroAccount.setSigner, (nx, ny)), false);
+        vm.prank(address(attacker));
+        vm.expectRevert(ZeroAccountFactory.KeyInUse.selector);
+        attacker.setSigner(nx, ny);
+        // 3) 그 키로 원래 주소의 빈 계정을 만들어도 옮겨 온 계정을 먼저 찾는다
+        address fresh = factory.createAccount(nx, ny);
+        assertTrue(fresh != storeAcct, "a fresh clone exists at the key's own address");
+        assertTrue(factory.accountOf(nx, ny) == storeAcct, "moved store account still found");
+    }
+
+    // ---------- 가게가 고르는 상한(작업기록 3.99) ----------
+
+    function setCapsCall(uint64 storeId, uint64 fee, uint64 tip, uint32 pvg, uint96 budget) internal pure returns (bytes memory) {
+        return abi.encodeCall(StoreVault.setCaps, (storeId, fee, tip, pvg, budget));
+    }
+
+    function customerOp(uint256 pk, uint64 storeId, bool create) internal view returns (PackedUserOperation memory op) {
+        op = buildOp(pk, batch(address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId)))), create);
+    }
+
+    /// 가게가 패스키로 자기 금고의 가격 상한을 고르면 손님 작업은 그 값을 본다. 0으로 되돌리면 기본값으로 돌아간다.
+    function test_caps_storeChoosesPriceCaps() public {
+        uint64 storeId = storeRegister();
+        (uint256 fee0, uint256 tip0, uint256 pvg0, uint256 budget0, uint256 reserve0) = fund.limitsOf(storeId);
+        assertEq(fee0, 100 gwei);
+        assertEq(tip0, 100 gwei);
+        assertEq(pvg0, 200_000);
+        assertEq(budget0, 1 ether);
+        assertEq(reserve0, 0.1 ether);
+
+        run(STORE_PK, address(fund), setCapsCall(storeId, 0, 0.5 gwei, 50_000, 0), false); // 금고가 대납한다
+        (uint64 f, uint64 t, uint32 p, uint96 b) = fund.capsOf(storeId);
+        assertEq(f, 0);
+        assertEq(t, 0.5 gwei);
+        assertEq(p, 50_000);
+        assertEq(b, 0);
+        (fee0, tip0, pvg0,,) = fund.limitsOf(storeId);
+        assertEq(fee0, 100 gwei, "unset field keeps the default");
+        assertEq(tip0, 0.5 gwei);
+        assertEq(pvg0, 50_000);
+
+        PackedUserOperation memory op = customerOp(CUSTOMER_PK, storeId, true);
+        sign(CUSTOMER_PK, op);
+        expectFail(op, notSponsored(15)); // buildOp의 우선 수수료 1 gwei
+        op.gasFees = bytes32((uint256(0.5 gwei) << 128) | 2 gwei);
+        sign(CUSTOMER_PK, op);
+        expectFail(op, notSponsored(16)); // preVerificationGas 6만
+        op.preVerificationGas = 50_000;
+        sign(CUSTOMER_PK, op);
+        send(op);
+
+        // 기본값으로 되돌리면 우선 수수료 1 gwei도 된다
+        run(STORE_PK, address(fund), setCapsCall(storeId, 0, 0, 0, 0), false);
+        run(CUSTOMER_PK, address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId))), false);
+    }
+
+    /// 수수료가 가게 상한을 넘은 날: 손님 작업과 주문 처리 키 작업은 막히지만, 주인의 패스키 작업은 가격 상한을 보지 않으므로
+    /// 상한을 올리는 작업이 대납된다. 올린 뒤에는 주문 처리 키 작업도 된다.
+    function test_caps_ownerPasskeyCanRaiseWhenBlocked() public {
+        uint64 storeId = storeRegister();
+        skip(1 days);
+        setOrderKeyWithPasskey(ORDER_KEY_PK);
+        run(CUSTOMER_PK, address(esc), abi.encodeCall(OrderEscrow.placeOrder, (placeArgs(storeId))), true); // 주문 1
+        vm.prank(accountOf(STORE_PK));
+        fund.setCaps(storeId, 0.8 gwei, 0.5 gwei, 0, 0); // 지금 수수료(가스 가격 2 gwei, 우선 수수료 1 gwei)보다 낮다
+
+        PackedUserOperation memory k = buildOrderKeyOp(batch(address(esc), abi.encodeCall(OrderEscrow.accept, (uint64(1), bytes32(0)))));
+        signOrderKey(ORDER_KEY_PK, k);
+        expectFail(k, notSponsored(2));
+        PackedUserOperation memory c = customerOp(CUSTOMER_PK, storeId, false);
+        sign(CUSTOMER_PK, c);
+        expectFail(c, notSponsored(2));
+
+        // 주인 패스키 작업: 가스 가격 2 gwei·우선 수수료 1 gwei 그대로 대납된다
+        run(STORE_PK, address(fund), setCapsCall(storeId, 4 gwei, 2 gwei, 0, 0), false);
+        (uint64 f, uint64 t,,) = fund.capsOf(storeId);
+        assertEq(f, 4 gwei);
+        assertEq(t, 2 gwei);
+
+        signOrderKey(ORDER_KEY_PK, k);
+        send(k);
+        assertEq(status(1), uint256(OrderEscrow.Status.Accepted));
+        sign(CUSTOMER_PK, c);
+        send(c);
+    }
+
+    /// 가게가 고른 하루 대납액. 가게 몫은 기본값의 비율(여기서는 10%)을 따른다. 그날 손님 몫이 찼어도 올리면 그날 바로 된다.
+    function test_caps_storeDailyBudget() public {
+        uint64 storeId = storeRegister();
+        // 손님 몫(90%) = 작업 하나의 maxCost + 0.00005 ETH
+        uint96 budget = uint96(((OP_MAX_COST + 0.00005 ether) * 10) / 9 + 1);
+        vm.prank(accountOf(STORE_PK));
+        fund.setCaps(storeId, 0, 0, 0, budget);
+        (,,, uint256 b, uint256 r) = fund.limitsOf(storeId);
+        assertEq(b, budget);
+        assertEq(r, uint256(budget) / 10, "reserve follows the default ratio");
+
+        PackedUserOperation memory op1 = customerOp(CUSTOMER_PK, storeId, true);
+        sign(CUSTOMER_PK, op1);
+        send(op1);
+        PackedUserOperation memory op2 = customerOp(CUSTOMER_PK, storeId, false);
+        sign(CUSTOMER_PK, op2);
+        expectFail(op2, notSponsored(14));
+
+        run(STORE_PK, address(fund), setCapsCall(storeId, 0, 0, 0, 0.1 ether), false);
+        send(op2);
+    }
+
+    function test_caps_onlyOwnerAndTipNotAboveFee() public {
+        uint64 storeId = storeRegister();
+        vm.expectRevert(StoreVault.NotOwner.selector);
+        fund.setCaps(storeId, 0, 1 gwei, 0, 0);
+        address acct = accountOf(STORE_PK);
+        vm.prank(acct);
+        vm.expectRevert(StoreVault.BadLimits.selector);
+        fund.setCaps(storeId, 0, 200 gwei, 0, 0); // 기본 가스 가격 상한 100 gwei보다 크다
+        vm.prank(acct);
+        vm.expectRevert(StoreVault.BadLimits.selector);
+        fund.setCaps(storeId, 1 gwei, 0, 0, 0); // 기본 우선 수수료 상한 100 gwei가 고른 가스 가격 상한보다 크다
+        vm.prank(acct);
+        fund.setCaps(storeId, 300 gwei, 200 gwei, 0, 0);
+    }
+
+    /// 계정은 금고의 setCaps(보내는 돈 0)를 허용하고, 금고는 그 가게 주인의 것만 대납한다.
+    function test_caps_accountAndVaultCallRules() public {
+        uint64 storeId = storeRegister();
+        Execution[] memory calls = new Execution[](1);
+        calls[0] = Execution(address(fund), 0, setCapsCall(storeId, 0, 1 gwei, 0, 0));
+        assertEq(accountValidation(STORE_PK, abi.encodeCall(IERC7821.execute, (BATCH, abi.encode(calls)))), ERC4337Utils.SIG_VALIDATION_SUCCESS, "setCaps");
+        calls[0] = Execution(address(fund), 1, setCapsCall(storeId, 0, 1 gwei, 0, 0));
+        assertEq(accountValidation(STORE_PK, abi.encodeCall(IERC7821.execute, (BATCH, abi.encode(calls)))), ERC4337Utils.SIG_VALIDATION_FAILED, "setCaps with value");
+
+        // 손님이 이 가게의 상한을 바꾸는 작업은 대납하지 않는다(실행해도 NotOwner)
+        PackedUserOperation memory op = buildOp(CUSTOMER_PK, batch(address(fund), setCapsCall(storeId, 0, 1 gwei, 0, 0)), true);
+        sign(CUSTOMER_PK, op);
+        expectFail(op, notSponsored(10));
+        // 주인이라도 다른 가게번호의 상한을 이 금고로 바꾸는 작업은 대납하지 않는다
+        op = buildOp(STORE_PK, batch(address(fund), setCapsCall(storeId + 1, 0, 1 gwei, 0, 0)), false);
+        sign(STORE_PK, op);
+        expectFail(op, notSponsored(10));
     }
 }

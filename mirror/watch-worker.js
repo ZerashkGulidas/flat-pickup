@@ -9,7 +9,7 @@ import { mirrorStores, resolveMirrorStores } from '../core/order.mjs';
 
 /** 이 미러가 다루는 가게마다 한 번 확인한다. 돌려주는 값: { 가게번호: 'sent' | 'already' | 'none' | ... } */
 export async function watchOnce(config, { fetchFn = fetch, now = Date.now(), cache, brand, mirrorUrl } = {}) {
-  const reader = makeReader(config);
+  const reader = makeReader(config, { batch: true }); // 가게마다 메뉴 수 × 2 + 옵션 수만큼 읽어 하위 요청 한도(50)를 넘지 않게 묶는다(작업기록 3.98)
   const out = {};
   // 설정에 가게번호가 없으면 미러 주소를 처음 적은 가게를 체인에서 찾는다(작업기록 3.62).
   const ids = mirrorStores(config).length || !mirrorUrl ? mirrorStores(config) : await resolveMirrorStores(config, reader, mirrorUrl);

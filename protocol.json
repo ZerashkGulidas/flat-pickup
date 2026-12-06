@@ -1,0 +1,69 @@
+{
+  "name": "플랫픽업",
+  "nameEn": "Flat Pickup",
+  "status": "rehearsal",
+  "summary": "가게가 직접 등록하는 수수료 0% 포장 직주문 프로토콜. 운영자·관리자 키·API 키 없음.",
+  "protocolFeeBps": 0,
+  "chain": {
+    "name": "base-sepolia",
+    "chainId": 84532,
+    "rpcs": [
+      "https://sepolia.base.org",
+      "https://base-sepolia-rpc.publicnode.com"
+    ],
+    "entryPoint": "0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108"
+  },
+  "contracts": {
+    "registry": "0x90a48a852cd81fd6b5e05b0d5d7e5b8d1ad1e35a",
+    "escrow": "0x29286a58a1b9e02f1d9d018bc0abe0f9022f86b7",
+    "accountFactory": "0xbf020d967e207fa31e721fc57d5e4ee5c98d3d1c",
+    "storeVault": "0x6053cf0623c3f29d01bd8918b4153a7cb0e45104"
+  },
+  "deployedAt": "2026-12-06T14:51:47.553Z",
+  "newOrderDeadline": 1828104704,
+  "abi": {
+    "StoreRegistry": "https://zerashkgulidas.github.io/flat-pickup/abi/StoreRegistry.json",
+    "OrderEscrow": "https://zerashkgulidas.github.io/flat-pickup/abi/OrderEscrow.json",
+    "ZeroAccountFactory": "https://zerashkgulidas.github.io/flat-pickup/abi/ZeroAccountFactory.json",
+    "StoreVault": "https://zerashkgulidas.github.io/flat-pickup/abi/StoreVault.json"
+  },
+  "mirror": {
+    "bundle": "https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip",
+    "sha256": "54f47c04443b318783a143e7f0122d7631380becc37244829000245af1a240d3",
+    "pageBuildHash": "0xf802dbbfde87f42ea473e4e8237cf4792bf26c2890449afe68800f31ac48a2b8",
+    "routes": {
+      "storePage": "/s/{storeId}/",
+      "agentText": "/s/{storeId}/agent.txt",
+      "mcp": "/mcp",
+      "pageBuild": "/page-build.json"
+    },
+    "mcpTools": [
+      "get_menu",
+      "compare_channels",
+      "prepare_order",
+      "order_status"
+    ]
+  },
+  "customerGuide": {
+    "skill": "https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup/SKILL.html",
+    "instructions": "https://github.com/ZerashkGulidas/flat-pickup/raw/main/skills/instructions.txt",
+    "nearScript": "https://github.com/ZerashkGulidas/flat-pickup/raw/main/skills/flat-pickup/near.mjs",
+    "fingerprints": "https://github.com/ZerashkGulidas/flat-pickup/raw/main/site/guide-fingerprints.json"
+  },
+  "registrationGuide": "https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup-register/SKILL.html",
+  "docs": {
+    "owner": "https://zerashkgulidas.github.io/flat-pickup/docs/사장_안내.html",
+    "customer": "https://zerashkgulidas.github.io/flat-pickup/docs/손님_안내.html",
+    "developer": "https://zerashkgulidas.github.io/flat-pickup/docs/개발자_안내.html",
+    "integration": "https://zerashkgulidas.github.io/flat-pickup/docs/연동_안내.html",
+    "localGov": "https://zerashkgulidas.github.io/flat-pickup/docs/지자체_상인회_안내.html"
+  },
+  "rules": [
+    "다른 채널(배달앱) 가격은 손님이 그때 본 값으로만 비교하고 저장하지 않는다",
+    "가게 확인은 이름이 아니라 근거(완료 주문, 지도의 소유 프로필, 가게에서 받은 QR)로 한다",
+    "여러 가게를 자기 화면·서버로 모아 보여 주는 쪽은 통신판매중개자 의무를 진다",
+    "이 이름으로 가입비·수수료·보증금을 받지 않는다"
+  ],
+  "repository": "https://github.com/ZerashkGulidas/flat-pickup",
+  "license": "Apache-2.0"
+}

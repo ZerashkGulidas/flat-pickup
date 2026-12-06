@@ -126,6 +126,98 @@ export function cleanMenu(d) {
   return Object.fromEntries(Object.entries(d || {}).filter(([k]) => DRAFT_KEYS.includes(k)));
 }
 
+// ---------- 체인·밖에서 온 값 정리(작업기록 3.98) ----------
+
+const CTRL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
+/** 가게가 쓴 글을 한 줄로: 줄바꿈·제어 문자를 빈칸 하나로 접는다(agent.txt·AI 기억 글에 가짜 단락·줄을 끼워 넣지 못하게). 글자·숫자가 아니면 빈 글. */
+export const oneLine = (s, max = 500) => (typeof s === 'string' || typeof s === 'number' ? String(s) : '').replace(CTRL, ' ').replace(/ {2,}/g, ' ').trim().slice(0, max);
+
+/** https 주소인가(결제 링크·공식 프로필). javascript:·data: 같은 주소를 링크로 내지 않는다. */
+export function isHttpsUrl(u) {
+  if (typeof u !== 'string' || !/^https:\/\//i.test(u.trim())) return false;
+  try { return new URL(u.trim()).protocol === 'https:'; } catch { return false; }
+}
+
+const isObj = (x) => Boolean(x) && typeof x === 'object' && !Array.isArray(x);
+const uint32 = (x, min = 0) => (Number.isSafeInteger(x) && x >= min && x <= 0xffffffff ? x : null);
+const pickCount = (x) => (Number.isSafeInteger(x) && x >= 0 && x <= 99 ? x : null);
+
+/**
+ * 체인에서 읽은 메뉴 본문의 모양을 고친다(작업기록 3.98). 메뉴 본문은 가게 키 하나로 바로 바뀌므로(7일 대기 없음) 믿지 않는다.
+ * - 메뉴·옵션 묶음·옵션 번호는 정수(uint32)만 남긴다. 고르는 수(min·max)는 있으면 0~99 정수로, 틀리면 min은 0, max는 옵션 수로 둔다.
+ * - 번호가 틀리거나 겹치는 메뉴·묶음·옵션은 뺀다(형식이 틀린 칸 하나로 가게 페이지 전체가 막히지 않게).
+ * - 이름·설명·판매자 칸은 글자로 바꾸고 줄바꿈·제어 문자를 접는다. 위치(seller.geo)는 범위 안의 숫자일 때만 남긴다.
+ * - 모르는 칸(v, seo, notify 등)은 그대로 둔다. 화면은 이와 별도로 모든 값을 이스케이프한다.
+ */
+export function cleanChainMenu(raw) {
+  const m = isObj(raw) ? { ...raw } : {};
+  const s = isObj(m.seller) ? { ...m.seller } : {};
+  s.name = oneLine(s.name, 100);
+  for (const k of ['branch', 'addr', 'bizNo', 'mailOrderNo', 'tel']) if (k in s) s[k] = oneLine(s[k], 200);
+  if ('geo' in s) {
+    const g = s.geo;
+    if (isObj(g) && Number.isFinite(g.lat) && Number.isFinite(g.lng) && Math.abs(g.lat) <= 90 && Math.abs(g.lng) <= 180) s.geo = { lat: g.lat, lng: g.lng };
+    else delete s.geo;
+  }
+  m.seller = s;
+  if ('cuisine' in m) m.cuisine = oneLine(m.cuisine, 50);
+  const gids = new Set();
+  const oids = new Set();
+  const groups = [];
+  for (const g of Array.isArray(m.optGroups) ? m.optGroups : []) {
+    const id = uint32(g?.id);
+    if (!isObj(g) || id == null || gids.has(id)) continue;
+    gids.add(id);
+    const opts = [];
+    for (const o of Array.isArray(g.opts) ? g.opts : []) {
+      const oid = uint32(o?.id);
+      if (!isObj(o) || oid == null || oids.has(oid)) continue;
+      oids.add(oid);
+      opts.push({ ...o, id: oid, name: oneLine(o.name, 100) });
+    }
+    const x = { ...g, id, name: oneLine(g.name, 100), opts };
+    if (x.min != null) x.min = pickCount(x.min) ?? 0;
+    if (x.max != null) x.max = pickCount(x.max) ?? opts.length;
+    groups.push(x);
+  }
+  const iids = new Set();
+  const items = [];
+  for (const it of Array.isArray(m.items) ? m.items : []) {
+    const id = uint32(it?.id, 1);
+    if (!isObj(it) || id == null || iids.has(id)) continue;
+    iids.add(id);
+    const x = { ...it, id, name: oneLine(it.name, 100) };
+    if ('opt' in it) x.opt = (Array.isArray(it.opt) ? it.opt : []).filter((gid) => uint32(gid) != null);
+    if ('desc' in it) x.desc = oneLine(it.desc, 500);
+    if ('img' in it) x.img = typeof it.img === 'string' ? it.img : '';
+    items.push(x);
+  }
+  m.items = items;
+  m.optGroups = groups;
+  return m;
+}
+
+/**
+ * 보안 칸(결제 링크·공식 프로필·주문 페이지 주소) 검사. 가게 웹앱이 등록·보안 칸 저장 전에 보여 주고, 문제가 있으면 올리지 않는다.
+ * 결제 링크와 프로필은 https만 받는다. 주문 페이지 주소는 https, 또는 지금 이 주소(origin, 로컬 시험의 http://localhost 포함)만 받는다.
+ */
+export function checkLinks(links, { origin } = {}) {
+  const errors = [];
+  const l = links || {};
+  if (!isObj(l)) return ['보안 칸이 JSON 객체가 아닙니다'];
+  if (l.payLink != null && l.payLink !== '' && !isHttpsUrl(l.payLink)) errors.push('카드 결제 링크(payLink)는 https://로 시작하는 주소여야 합니다');
+  if (l.profiles != null) {
+    if (!isObj(l.profiles)) errors.push('공식 프로필(profiles)은 {"google": "https://…"} 모양이어야 합니다');
+    else for (const [k, u] of Object.entries(l.profiles)) if (u && !isHttpsUrl(u)) errors.push(`공식 프로필 ${k}는 https://로 시작하는 주소여야 합니다`);
+  }
+  if (l.mirrors != null) {
+    if (!Array.isArray(l.mirrors)) errors.push('주문 페이지 주소(mirrors)는 주소 목록이어야 합니다');
+    else for (const u of l.mirrors) if (!(isHttpsUrl(u) || (origin && u === origin))) errors.push(`주문 페이지 주소는 https://로 시작해야 합니다: ${oneLine(u, 100)}`);
+  }
+  if (l.tel != null && typeof l.tel !== 'string') errors.push('전화(tel)는 글이어야 합니다');
+  return errors;
+}
+
 /** 체인의 보안 칸을 메뉴에 합친다. 메뉴 본문에 같은 칸이 있어도 버린다(털린 키로 메뉴 본문을 고쳐도 소용없게). */
 export function applyLinks(menu, links) {
   const l = links || {};
@@ -157,7 +249,7 @@ export function declaredMirror(menu, origin) {
 export function paymentChoices(store, { first = false } = {}) {
   return [[2, '매장에서 결제'], [1, '가게의 PG 결제 링크로 선결제']]
     .filter(([i]) => Number(store.params.payments) & PAYMENT_BIT[i])
-    .filter(([i]) => i !== 1 || store.menu.payLink)
+    .filter(([i]) => i !== 1 || isHttpsUrl(store.menu.payLink)) // https 결제 링크만(작업기록 3.98)
     // 첫 손님 선결제만(가게 선택, 작업기록 3.49): 그 가게와 정산 주문이 없는 손님에게는 매장 결제를 내지 않는다(컨트랙트도 거부한다).
     .filter(([i]) => !(first && store.params.firstPrepaidOnly && i === 2));
 }
@@ -167,14 +259,15 @@ export function paymentChoices(store, { first = false } = {}) {
 // 1시간 이내 취소 15~30%에 맞춘다(작업기록 3.48). 숫자는 예시값이고 가게가 상·하한 안에서 고른다.
 export const RECOMMENDED = { disputeWindow: 30 * 60, cookFeeBps: 3000, noShowFeeBps: 5000, acceptWindow: 10 * 60, pickupWindow: 60 * 60 };
 
-/** 같은 주문이면 같은 목록이 되게 정렬·병합한다(명세 2.3). lines: [{itemId, qty, optIds}] */
+/** 같은 주문이면 같은 목록이 되게 정렬·병합한다(명세 2.3). lines: [{itemId, qty, optIds}]
+ *  수량이 없으면 1이다. 0·소수 같은 틀린 수량은 1로 바꾸지 않고 그대로 두어 priceLines가 오류로 알린다(작업기록 3.98). */
 export function normalizeLines(lines) {
   const m = new Map();
   for (const l of lines) {
     const optIds = [...(l.optIds || [])].map(Number).sort((a, b) => a - b);
     const k = `${Number(l.itemId)}:${optIds.join(',')}`;
     const prev = m.get(k);
-    m.set(k, { itemId: Number(l.itemId), qty: (prev ? prev.qty : 0) + Number(l.qty || 1), optIds });
+    m.set(k, { itemId: Number(l.itemId), qty: (prev ? prev.qty : 0) + (l.qty == null ? 1 : Number(l.qty)), optIds });
   }
   return [...m.values()].sort((a, b) => a.itemId - b.itemId || a.optIds.join(',').localeCompare(b.optIds.join(',')));
 }
@@ -188,7 +281,7 @@ export function priceLines(store, lines) {
     const item = store.menu.items.find((i) => i.id === l.itemId);
     if (!item) { errors.push(`메뉴 ${l.itemId}번이 없습니다`); continue; }
     if (store.soldOut[item.id]) errors.push(`${item.name}은(는) 품절입니다`);
-    if (!(l.qty >= 1 && l.qty <= 20)) errors.push(`${item.name} 수량은 1~20이어야 합니다`);
+    if (!(Number.isInteger(l.qty) && l.qty >= 1 && l.qty <= 20)) errors.push(`${item.name} 수량은 1~20이어야 합니다`);
     const groups = (store.menu.optGroups || []).filter((g) => (item.opt || []).includes(g.id));
     const optNames = [];
     let unit = store.prices[item.id];
@@ -267,19 +360,53 @@ export function compare(direct, app, threshold) {
   return { verdict: 'app', diff, threshold: th, message: `기존 앱이 ${won(-diff)} 쌉니다. 기존 앱으로 주문하세요.` };
 }
 
-/** 같은 주문인지 본다(명세 2.3): 메뉴 이름, 옵션, 수량이 다르면 비교하지 않는다. */
+/** 메뉴·옵션 이름 비교용: 호환 글자(NFKC)·보이지 않는 글자·빈칸·대소문자 차이를 없앤다. */
+const nameKey = (s) => String(s ?? '').normalize('NFKC').replace(/[\s\u200b-\u200d\u2060\ufeff]+/g, '').toLowerCase();
+/** 다른 앱의 메뉴 이름이 직주문 메뉴 이름과 같은 메뉴로 볼 만한가. 앱마다 이름을 조금 다르게 적으므로("후라이드"·"후라이드치킨")
+ *  한쪽이 다른 쪽을 품으면 같다고 본다. "양념치킨"과 "후라이드"처럼 아예 다르면 다르다. */
+const sameName = (a, b) => Boolean(a && b) && (a.includes(b) || b.includes(a));
+
+/**
+ * 같은 주문인지 본다(명세 2.3): 메뉴 이름, 옵션, 수량이 다르면 비교하지 않는다. 줄 순서는 따지지 않는다(작업기록 3.98).
+ * detail: priceLines의 detail(직주문, 같은 메뉴·옵션은 이미 합쳐짐). app.items: [{ name?, opts, qty }] 다른 앱 주문.
+ * 다른 앱 줄에 이름이 있으면 이름도 맞아야 한다(sameName). 이름이 없으면 옵션·수량만 본다.
+ */
 export function checkSameOrder(detail, app) {
-  if (!app.items) return { ok: true };
-  if (app.items.length !== detail.length) return { ok: false, reason: '메뉴 수가 다릅니다' };
-  for (let i = 0; i < detail.length; i++) {
-    const a = app.items[i];
-    const d = detail[i];
-    if (Number(a.qty) !== d.qty) return { ok: false, reason: `${d.name} 수량이 다릅니다` };
-    const ao = [...(a.opts || [])].sort().join(',');
-    const dOpt = [...d.optNames].sort().join(',');
-    if (ao !== dOpt) return { ok: false, reason: `${d.name}의 옵션이 다릅니다(앱: ${ao || '없음'}, 직주문: ${dOpt || '없음'})` };
+  if (!app?.items) return { ok: true };
+  if (!Array.isArray(app.items)) return { ok: false, reason: '다른 앱 주문 목록 형식이 아닙니다' };
+  const optKey = (opts) => (Array.isArray(opts) ? opts : []).map(nameKey).sort().join(',');
+  const optText = (opts) => (Array.isArray(opts) ? opts : []).map((o) => oneLine(o, 50)).sort().join(',') || '없음';
+  // 다른 앱 쪽에서 같은 메뉴·옵션을 두 줄로 적었으면 수량을 합친다(직주문 쪽은 normalizeLines가 이미 합쳤다)
+  const merged = new Map();
+  for (const a of app.items) {
+    const name = isObj(a) && a.name != null && String(a.name).trim() !== '' ? nameKey(a.name) : null;
+    const k = `${name ?? ''}|${optKey(a?.opts)}`;
+    const prev = merged.get(k);
+    merged.set(k, { name, rawName: a?.name, opts: optKey(a?.opts), rawOpts: a?.opts, qty: (prev ? prev.qty : 0) + Number(a?.qty) });
   }
-  return { ok: true };
+  const apps = [...merged.values()];
+  if (apps.length !== detail.length) return { ok: false, reason: '메뉴 수가 다릅니다' };
+  const mine = detail.map((d) => ({ d, name: nameKey(d.name), opts: optKey(d.optNames) }));
+  const fits = (a, x) => (a.name == null || sameName(a.name, x.name)) && a.opts === x.opts && a.qty === x.d.qty;
+  // 줄끼리 짝짓기(이분 매칭). 이름 비교가 포함 관계라 앞에서부터 고르면 짝이 있어도 못 찾을 수 있다.
+  const pairOf = new Array(mine.length).fill(-1);
+  const tryPair = (ai, seen) => {
+    for (let k = 0; k < mine.length; k++) {
+      if (seen.has(k) || !fits(apps[ai], mine[k])) continue;
+      seen.add(k);
+      if (pairOf[k] < 0 || tryPair(pairOf[k], seen)) { pairOf[k] = ai; return true; }
+    }
+    return false;
+  };
+  const lonely = apps.map((_, ai) => ai).filter((ai) => !tryPair(ai, new Set()));
+  if (!lonely.length) return { ok: true };
+  // 짝이 없는 줄로 이유를 만든다. 이름이 비슷한 직주문 줄이 있으면 옵션·수량 중 무엇이 다른지 알린다.
+  const x = mine.find((_, k) => pairOf[k] < 0);
+  const a = lonely.map((ai) => apps[ai]).find((u) => u.name != null && sameName(u.name, x.name)) || (lonely.length === 1 ? apps[lonely[0]] : null);
+  if (a && a.name != null && !sameName(a.name, x.name)) return { ok: false, reason: `메뉴 이름이 다릅니다(앱: ${oneLine(a.rawName, 50)}, 직주문: ${x.d.name})` };
+  if (a && a.opts !== x.opts) return { ok: false, reason: `${x.d.name}의 옵션이 다릅니다(앱: ${optText(a.rawOpts)}, 직주문: ${optText(x.d.optNames)})` };
+  if (a && a.qty !== x.d.qty) return { ok: false, reason: `${x.d.name} 수량이 다릅니다` };
+  return { ok: false, reason: `${x.d.name}과(와) 같은 메뉴·옵션·수량이 다른 앱 주문에 없습니다` };
 }
 
 /** 가게 조건 중 권장값과 다른 것(상세본 7.1 가게별 조건 알림) */

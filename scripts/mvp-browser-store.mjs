@@ -3,13 +3,19 @@
 // 가게는 공개 묶음처럼 가게번호가 없는 미러 설정으로 시작한다(작업기록 3.62). 등록 서명 한 번에 미러 주소 적기와 주문 처리 키 등록이 함께 되고,
 // 접수·준비 완료·코드 확인은 패스키 인증 없이 주문 처리 키로 한다.
 import { findNearby, regionOf } from '../core/near.mjs';
+import { checkDraft } from '../core/order.mjs';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { keccak256, concat, toHex } from 'viem';
+import { keccak256, concat, toHex, parseAbiItem } from 'viem';
 import { startDev, fundLocal } from './mvp-dev.mjs';
 import { ROOT } from '../lib/common.mjs';
 import { makeReader } from '../core/chain.mjs';
+import { vaultAbi } from '../core/abi.mjs';
+import { ENTRY_POINT } from '../core/account.mjs';
+import { encodeBackup } from '../core/backup-code.mjs';
+import { keyPairFromSeed } from '../core/seal.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const shots = process.env.ZO_SHOTS || path.join(ROOT, '..', 'tmp-shots');
@@ -50,6 +56,22 @@ try {
     notify: { ntfy: 'zo-test-browser' }, items: [{ id: 1, name: '떡볶이', desc: '', img: '', opt: [] }], optGroups: [],
     prices: { items: { 1: 5000 }, opts: {} },
   };
+  // AI 없이 직접 적기(작업기록 3.95): 칸을 채우면 같은 초안 칸(#menu)과 미리보기 표가 만들어진다. 옵션 묶음은 메뉴에 체크로 붙인다.
+  await store.click('#direct > summary');
+  await store.fill('#mf [data-s="name"]', '직접 분식');
+  await store.fill('#mf [data-f="name"]', '김밥');
+  await store.fill('#mf [data-f="price"]', '3,500');
+  await store.click('#mf [data-add-group]');
+  await store.fill('#mf [data-gf="name"]', '추가');
+  await store.locator('#mf [data-gf="name"]').press('Tab'); // 묶음 이름이 정해지면 메뉴 줄에 체크 칸이 생긴다
+  await store.fill('#mf [data-gf="opts"]', '치즈 500\n참치 1,000');
+  await store.check('#mf .mf-row [data-g]');
+  const direct = JSON.parse(await store.inputValue('#menu'));
+  assert.deepEqual(checkDraft(direct).errors, [], '직접 적은 초안은 검사 통과');
+  assert.deepEqual([direct.items[0].opt, direct.prices], [[1], { items: { 1: 3500 }, opts: { 101: 500, 102: 1000 } }]);
+  const dpv = await store.locator('#preview').textContent();
+  assert.ok(dpv.includes('김밥') && dpv.includes('3,500원') && dpv.includes('치즈 +500원') && dpv.includes('직접 분식'), '직접 적기 미리보기');
+  console.log('· 가게: AI 없이 직접 적기(상호·메뉴·가격·옵션 묶음 칸) → 같은 초안·미리보기 표');
   // 틀린 초안(가격 없는 메뉴)은 미리보기에 "고쳐야 함"으로 보인다(작업기록 3.64)
   await store.fill('#menu', JSON.stringify({ ...draft, prices: { items: {}, opts: {} } }));
   assert.match(await store.locator('#preview').textContent(), /고쳐야 함: 메뉴 "떡볶이"의 가격/);
@@ -65,7 +87,7 @@ try {
   // 틀린 초안으로는 등록하지 않는다(서명 창도 뜨지 않는다)
   const getsBeforeBad = await store.evaluate(() => window.__gets);
   await store.click('#reg');
-  assert.match(await store.locator('#err').textContent(), /초안을 고쳐야 합니다/);
+  assert.match(await store.locator('#err').textContent(), /메뉴를 고쳐야 합니다/);
   assert.equal(await store.evaluate(() => window.__gets), getsBeforeBad, '틀린 초안으로는 서명하지 않는다');
   // 다른 채널 가격(posted)은 저장하지 않는다(작업기록 3.66): 경고하고 빼고 올린다
   await store.fill('#menu', JSON.stringify({ ...draft, items: [{ ...draft.items[0], desc: '국물 떡볶이' }], posted: { baemin: { 1: { name: '떡볶이', price: 6000, pickupDiscount: 500, at: '2026-11-30' } } } }));
@@ -182,6 +204,48 @@ try {
   await store.screenshot({ path: `${shots}/6-store-done.png`, fullPage: true });
   console.log('· 가게: 손님 코드 확인 → 정산 완료');
 
+  // 여러 주문 한 번에 접수(작업기록 3.91): 새 주문 2건 → "2건 한 번에 접수" 한 번 → 작업 하나(주문 처리 키, 인증 0번)로 둘 다 접수.
+  // 그 뒤 1건만 들어오면 한 번에 접수 카드는 없고 하나씩 접수한다. 두 경우의 가스를 EntryPoint 기록으로 비교한다.
+  const order = async (n) => {
+    await cust.goto(`${d.url}/s/2`);
+    await cust.locator('.item button.add').click();
+    await cust.click('#go');
+    await cust.click('#ok');
+    await cust.waitForURL(new RegExp(`/s/2/o/${n}$`), { timeout: 120000 });
+  };
+  await order(2);
+  await order(3);
+  const dialogs = [];
+  store.on('dialog', (dlg) => dialogs.push(dlg.message()));
+  const keyUse = async () => (await d.pub.readContract({ address: d.config.gasFund, abi: vaultAbi, functionName: 'orderKeyUse', args: [owner2] }))[1];
+  await store.reload();
+  await store.waitForSelector('#accept-all', { timeout: 60000 });
+  assert.match(await store.locator('#bulk').textContent(), /새 주문 2건.*#2 5,000원 · #3 5,000원/s);
+  await store.screenshot({ path: `${shots}/6b-store-bulk.png`, fullPage: true });
+  const [useBefore, getsBulk] = [await keyUse(), await store.evaluate(() => window.__gets)];
+  await store.click('#accept-all');
+  await store.waitForFunction(() => document.querySelectorAll('button[data-act="ready"]').length === 2, null, { timeout: 120000 });
+  assert.ok(dialogs.some((m) => /2건을 모두 접수할까요/.test(m) && m.includes('#2 5,000원') && m.includes('#3 5,000원')), '확인 창에 주문 번호와 금액');
+  assert.equal(Number((await reader.readOrder(2)).status), 3);
+  assert.equal(Number((await reader.readOrder(3)).status), 3);
+  assert.equal(await keyUse(), useBefore + 1, '2건을 작업 하나로');
+  assert.equal(await store.evaluate(() => window.__gets), getsBulk, '패스키 인증 0번');
+  assert.equal(await store.locator('#bulk').count(), 0, '접수하면 카드가 사라진다');
+  await order(4);
+  await store.reload();
+  await store.waitForSelector('.card.order.new button[data-act="accept"]', { timeout: 60000 });
+  assert.equal(await store.locator('#bulk').count(), 0, '새 주문이 1건이면 한 번에 접수 카드가 없다');
+  await store.click('.card.order.new button[data-act="accept"]');
+  await store.waitForFunction(() => document.querySelectorAll('button[data-act="ready"]').length === 3, null, { timeout: 120000 });
+  const opEvent = parseAbiItem('event UserOperationEvent(bytes32 indexed userOpHash, address indexed sender, address indexed paymaster, uint256 nonce, bool success, uint256 actualGasCost, uint256 actualGasUsed)');
+  const keyOps = (await d.pub.getLogs({ address: ENTRY_POINT, event: opEvent, args: { sender: owner2 }, fromBlock: 0n }))
+    .filter((l) => l.args.nonce >> 64n === 0xd0n && l.args.success);
+  const [bulkGas, singleGas] = keyOps.slice(-2).map((l) => Number(l.args.actualGasUsed));
+  assert.ok(bulkGas < 2 * singleGas, '2건을 한 번에 보내면 두 번 보내는 것보다 가스가 적다');
+  console.log(`· 가게: 새 주문 2건 → "2건 한 번에 접수"(확인 창, 인증 0번, 작업 하나) / 1건이면 카드 없음. 가스(로컬, L1 데이터 비용 제외): 2건 한 번에 ${bulkGas.toLocaleString()} = 건당 ${Math.round(bulkGas / 2).toLocaleString()}, 하나씩 ${singleGas.toLocaleString()}(건당 ${Math.round(100 - (bulkGas / 2 / singleGas) * 100)}% 적음)`);
+
+  // 주문 #5(떡볶이 5,000원)는 접수하지 않고 두었다가, 아래에서 가격을 바꾼 뒤 가게 화면에서 본다(작업기록 3.98 후속 2).
+  await order(5);
   // 관리(G6): 페이지 버전 표시, 구글 Search Console 확인 값을 메뉴 본문에 서명해 넣기 → 가게 페이지에 확인 태그
   await store.goto(`${d.url}/store/manage`);
   await store.waitForSelector('#adv > summary', { timeout: 30000 });
@@ -232,6 +296,20 @@ try {
   await store.waitForFunction(() => /가격을 저장했습니다/.test(document.querySelector('#flash')?.textContent || ''), null, { timeout: 120000 });
   assert.equal((await reader.readStore(2)).optPrices[11], 700);
   console.log('· 가게 관리: 옵션 가격 저장');
+  // AI 없이 직접 고치기(작업기록 3.95): 지금 메뉴로 칸이 채워지고, 가격을 고치고 메뉴를 더해 저장한다. 있던 번호·옵션 가격·검색 등록 값은 그대로.
+  await store.click('#direct-edit > summary');
+  await store.locator('#mf .mf-row').nth(1).locator('[data-f="price"]').fill('4200');
+  await store.click('#mf [data-add-item]');
+  await store.locator('#mf .mf-row').nth(2).locator('[data-f="name"]').fill('어묵');
+  await store.locator('#mf .mf-row').nth(2).locator('[data-f="price"]').fill('2000');
+  assert.ok((await store.locator('#new-preview').textContent()).includes('어묵'), '직접 고치기 미리보기');
+  await store.click('#save-new');
+  await store.waitForFunction(() => /새 메뉴를 저장했습니다/.test(document.querySelector('#flash')?.textContent || ''), null, { timeout: 120000 });
+  const m4 = await reader.readStore(2);
+  assert.deepEqual(m4.menu.items.map((i) => [i.id, i.name]), [[1, '떡볶이'], [2, '순대'], [3, '어묵']]);
+  assert.deepEqual([m4.prices[1], m4.prices[2], m4.prices[3], m4.optPrices[11]], [5500, 4200, 2000, 700]);
+  assert.equal(m4.menu.seo?.google, 'abcDEF1234567890_-xyz', '검색 등록 값 유지');
+  console.log('· 가게 관리: AI 없이 직접 고치기(가격 고치고 메뉴 더하기) → 서명 한 번에 저장, 번호·옵션 가격·검색 등록 값 유지');
   // 연락처·결제 링크 폼: 이미 보안 칸이 있으면 7일 뒤 적용되고, 대기 카드가 무엇이 무엇으로 바뀌는지 줄로 보인다. 취소할 수 있다.
   await store.fill('#l-tel', '032-123-4567');
   await store.fill('#l-google', 'https://maps.app.goo.gl/example');
@@ -259,6 +337,127 @@ try {
   await store.waitForFunction(() => /금고에 .*넣었습니다/.test(document.querySelector('#flash')?.textContent || ''), null, { timeout: 120000 });
   assert.ok((await reader.vaultOf(2)) > vBefore + 4n * 10n ** 16n, '금고가 늘었다');
   console.log('· 가게 관리: 가게 계정 주소로 ETH → "금고에 넣기"(인증 1번) → 금고 증가');
+  // 가스 값 상한(작업기록 3.99): 지금 가스 값보다 낮게 직접 적으면 주문 화면 맨 위에 알림이 뜬다. 그래도 주인의 패스키 작업("올리기")은
+  // 금고의 가격 상한에 막히지 않는다. 올리면 알림이 사라지고, "기본값으로 되돌리기"로 처음으로 돌아간다.
+  await store.goto(`${d.url}/store/manage#caps`);
+  await store.reload();
+  await store.waitForSelector('#caps-save', { state: 'attached', timeout: 30000 });
+  assert.match(await store.locator('#caps-state').textContent(), /상한 안입니다/);
+  assert.equal(await store.locator('#caps-reset').count(), 0, '기본값이면 되돌리기 버튼이 없다');
+  await store.click('#caps-edit summary');
+  await store.fill('#cap-maxFeePerGas', '0.000001');
+  await store.fill('#cap-maxPriorityFeePerGas', '0.000001');
+  await store.click('#caps-save'); // 지금 가스 값보다 낮다는 확인 창은 위에서 받아들인다
+  await store.waitForFunction(() => /상한을 저장했습니다/.test(document.querySelector('#flash')?.textContent || ''), null, { timeout: 120000 });
+  let caps = await reader.vaultLimits(2, { full: true });
+  assert.equal(caps.maxFeePerGas, 1000n, '가게가 고른 가스 가격 상한');
+  assert.equal(caps.chosen.dailyBudget, 0n, '비운 칸은 기본값');
+  await store.goto(`${d.url}/store`);
+  await store.waitForSelector('#caps-over', { timeout: 30000 });
+  await store.screenshot({ path: `${shots}/8d-store-caps-over.png`, fullPage: true });
+  await Promise.all([store.waitForURL(/\/store\/manage/), store.click('#caps-over a')]);
+  await store.waitForSelector('#caps-up', { timeout: 30000 });
+  assert.match(await store.locator('#caps-state').textContent(), /상한보다 높습니다/);
+  await store.click('#caps-up');
+  await store.waitForFunction(() => /상한을 올렸습니다/.test(document.querySelector('#flash')?.textContent || ''), null, { timeout: 120000 });
+  caps = await reader.vaultLimits(2, { full: true });
+  const net = await d.pub.estimateFeesPerGas();
+  assert.ok(caps.maxFeePerGas >= net.maxFeePerGas && caps.maxPriorityFeePerGas >= net.maxPriorityFeePerGas, '지금 가스 값 위로 올렸다');
+  assert.ok(caps.maxFeePerGas >= caps.defaults.maxFeePerGas, '기본값보다 작지 않다');
+  assert.doesNotMatch(await store.locator('#caps-state').textContent(), /높습니다|절반을 넘었/, '올린 뒤에는 여유가 있다');
+  assert.equal(caps.dailyBudget, caps.defaults.dailyBudget * 2n, '하루 대납액은 두 배');
+  assert.equal(caps.reserve * caps.defaults.dailyBudget, caps.defaults.reserve * caps.dailyBudget, '가게 몫은 기본 비율');
+  await store.waitForSelector('#caps-reset', { timeout: 30000 });
+  await store.screenshot({ path: `${shots}/8e-store-caps-raised.png`, fullPage: true });
+  await store.click('#caps-reset');
+  await store.waitForFunction(() => /기본값으로 되돌렸습니다/.test(document.querySelector('#flash')?.textContent || ''), null, { timeout: 120000 });
+  caps = await reader.vaultLimits(2, { full: true });
+  assert.deepEqual(caps.chosen, { maxFeePerGas: 0n, maxPriorityFeePerGas: 0n, maxPreVerificationGas: 0n, dailyBudget: 0n });
+  await store.goto(`${d.url}/store`);
+  await store.waitForSelector('.card .status-line', { timeout: 30000 });
+  assert.equal(await store.locator('#caps-over').count(), 0, '상한 안이면 알림이 없다');
+  await store.goto(`${d.url}/store/manage`);
+  await store.waitForSelector('#key-line', { timeout: 30000 });
+  console.log('· 가게 관리: 가스 값 상한을 지금 값보다 낮게 → 주문 화면 알림 → "올리기"(상한에 막히지 않음) → 기본값으로 되돌리기');
+  // 주문 열쇠 복구 코드(작업기록 3.96). PRF 기기는 "예비"로 보이고, 코드를 보고 파일로 받을 수 있다.
+  assert.match(await store.locator('#key-line').textContent(), /패스키에서 만드는 열쇠/);
+  // 주문 뒤 가격을 바꾼 경우(작업기록 3.98 후속 2): #5는 메뉴 버전 1, 5,000원으로 들어왔고 지금 떡볶이는 5,500원이다.
+  // 틀린 주문이 아니므로 빨간 경고 대신 안내를 보이고 하나씩 접수할 수 있게 둔다(한 번에 접수에서는 빠진다).
+  await store.goto(`${d.url}/store`);
+  const c5 = store.locator('.card.order', { hasText: '#5 새 주문' });
+  await c5.waitFor({ timeout: 60000 });
+  const c5text = await c5.textContent();
+  assert.match(c5text, /주문 뒤 메뉴·가격을 바꿔\(메뉴 버전 1 → \d+\) 지금 가격표로는 금액을 확인할 수 없습니다\(지금 가격표로 5,500원, 주문 5,000원\)/);
+  assert.doesNotMatch(c5text, /접수하지 마세요/);
+  assert.equal(await c5.locator('button[data-act="accept"]').count(), 1, '가격이 바뀐 주문도 하나씩 접수할 수 있다');
+  assert.equal(await c5.locator('.note.bad').count(), 0);
+  console.log('· 가게: 주문 뒤 가격을 바꾼 주문 → 빨간 경고가 아니라 안내(메뉴 버전·두 금액)와 접수 버튼');
+  await store.goto(`${d.url}/store/backup`);
+  await store.waitForFunction(() => /가게에 등록된 주문 열쇠와 같습니다/.test(document.querySelector('#bk-state')?.textContent || ''), null, { timeout: 60000 });
+  assert.equal(await store.locator('#enc-new').count(), 0, '열쇠가 맞으면 새 열쇠 칸이 없다');
+  assert.equal(await store.locator('#bk-wrong').isVisible(), false);
+  await store.click('#bk-show');
+  const backup = await store.inputValue('#bk-code');
+  assert.match(backup, /^([0-9A-HJKMNP-TV-Z]{4}-){13}[0-9A-HJKMNP-TV-Z]{4}$/);
+  const [dl] = await Promise.all([store.waitForEvent('download'), store.click('#bk-file')]);
+  const fileText = fs.readFileSync(await dl.path(), 'utf8');
+  assert.ok(fileText.includes(backup) && fileText.includes(`${d.url}/store`) && fileText.includes('비밀입니다'), '파일에 코드·주소·경고');
+  const realRoot = await store.evaluate(() => JSON.parse(localStorage.getItem('zo.wallet.store.v1')).root);
+  console.log('· 가게: 주문 열쇠 복구 코드 보기(56글자)·파일로 받기, PRF 기기는 "예비"');
+  // PRF를 못 받는 기기에서 패스키를 불러왔다고 친다(씨앗이 무작위): 주문 화면 맨 위에 "열쇠가 다름", 주문 내용을 못 푼다.
+  const lostRoot = '0x' + '5a'.repeat(32);
+  await store.evaluate((r) => { const k = 'zo.wallet.store.v1'; const w = JSON.parse(localStorage.getItem(k)); w.root = r; w.rootSource = 'local'; delete w.backedUp; localStorage.setItem(k, JSON.stringify(w)); }, lostRoot);
+  await store.goto(`${d.url}/store`);
+  await store.waitForSelector('#key-bad', { timeout: 60000 });
+  assert.match(await store.locator('#app').textContent(), /이 기기의 주문 열쇠가 달라 주문 내용을 풀지 못했습니다/);
+  await store.screenshot({ path: `${shots}/8b-store-key-bad.png`, fullPage: true });
+  await store.click('#key-bad a.button');
+  await store.waitForFunction(() => /다릅니다/.test(document.querySelector('#bk-state')?.textContent || ''), null, { timeout: 60000 });
+  assert.equal(await store.locator('#enc-new').isDisabled(), true, '이 기기 복구 코드를 저장하기 전에는 새 열쇠로 바꾸지 않는다');
+  assert.equal(await store.locator('#bk-wrong').isVisible(), true, '맞지 않는 열쇠의 코드를 진짜로 알고 저장하지 않게 알린다');
+  await store.screenshot({ path: `${shots}/8c-store-backup.png`, fullPage: true });
+  // 틀린 코드: 한 글자 틀림 → 검사값, 손님 코드 → 역할, 형식은 맞지만 다른 열쇠 → 체인 대조
+  const flipped = backup.slice(0, -1) + (backup.endsWith('0') ? '1' : '0');
+  await store.fill('#bk-in', flipped);
+  await store.click('#bk-restore');
+  assert.match(await store.locator('#bk-err').textContent(), /맞지 않습니다|판의 복구 코드/);
+  await store.fill('#bk-in', encodeBackup(realRoot, 'customer'));
+  await store.click('#bk-restore');
+  assert.match(await store.locator('#bk-err').textContent(), /손님 계정의 복구 코드/);
+  await store.fill('#bk-in', encodeBackup('0x' + '77'.repeat(32), 'store'));
+  await store.click('#bk-restore');
+  await store.waitForFunction(() => /가게에 등록된 주문 열쇠와 맞지 않습니다/.test(document.querySelector('#bk-err')?.textContent || ''), null, { timeout: 60000 });
+  console.log('· 가게: 씨앗을 잃은 기기 → 주문 화면 "열쇠가 다름"·주문 못 풂 → 틀린 코드(글자·역할·다른 열쇠)는 거절');
+  // 코드가 없을 때: 이 기기 복구 코드를 저장하면 "새 열쇠로 바꾸기"가 켜지고, 서명하면 대기 중인 새 열쇠가 된다. 맨 위 "변경 취소"로 되돌린다.
+  await store.click('#bk-show');
+  await store.click('#bk-saved');
+  await store.waitForFunction(() => document.querySelector('#enc-new') && !document.querySelector('#enc-new').disabled, null, { timeout: 30000 });
+  await store.click('#enc-new');
+  await store.waitForFunction(() => /새 주문 열쇠입니다/.test(document.querySelector('#bk-state')?.textContent || ''), null, { timeout: 120000 });
+  const lostPub = (await keyPairFromSeed(lostRoot)).publicKey;
+  const sp = (await reader.readStore(2)).security;
+  assert.equal(String(sp.pendingEncKey).toLowerCase(), lostPub.toLowerCase(), '대기 중인 새 주문 열쇠 = 이 기기 열쇠');
+  assert.ok(sp.encKeyAt > 0 && sp.changed.includes('주문 암호화 키'));
+  await store.goto(`${d.url}/store`);
+  await store.waitForSelector('#key-pending', { timeout: 60000 });
+  assert.match(await store.locator('#pending').textContent(), /주문 암호화 키도 바뀝니다/);
+  await store.click('#cancel-links');
+  await store.waitForSelector('#key-bad', { timeout: 120000 });
+  assert.equal((await reader.readStore(2)).security.pendingEncKey, null, '새 열쇠 취소');
+  console.log(`· 가게: 코드가 없으면 이 기기 코드 저장 → "새 열쇠로 바꾸기"(대기 중 표시, 주문 멈춤 권고) → 변경 취소로 되돌림`);
+  // 저장해 둔 진짜 복구 코드를 넣는다(소문자·띄어쓰기도 받음) → 체인 열쇠와 같으면 바꾸고, 주문 내용이 다시 보인다.
+  await store.goto(`${d.url}/store/backup`);
+  await store.waitForSelector('#bk-in', { timeout: 60000 });
+  await store.fill('#bk-in', backup.toLowerCase().replace(/-/g, ' '));
+  await store.click('#bk-restore');
+  await store.waitForURL(/\/store$/, { timeout: 60000 });
+  await store.waitForSelector('button[data-act="ready"]', { timeout: 60000 });
+  assert.equal(await store.locator('#key-bad').count(), 0);
+  assert.equal(await store.locator('#key-backup').count(), 0, '복구 코드로 넣은 열쇠는 저장한 것으로 본다');
+  assert.doesNotMatch(await store.locator('#app').textContent(), /풀지 못했습니다/);
+  const restored = await store.evaluate(() => JSON.parse(localStorage.getItem('zo.wallet.store.v1')));
+  assert.deepEqual([restored.root, restored.rootSource, restored.backedUp], [realRoot, 'backup', true]);
+  console.log('· 가게: 복구 코드 넣기 → 체인의 주문 열쇠와 대조 → 주문 내용이 다시 보임');
   // 가게 계정 옮기기(작업기록 3.71): 새 주소(zo2.localhost)로 주문 페이지를 옮겼다고 치고, 가게 계정을 새 주소의 패스키로 옮긴 뒤 그 주소를 가게 주소로 적는다.
   const ctx2 = await browser.newContext({ viewport: { width: 400, height: 860 } });
   const page2 = await withPasskey(ctx2);

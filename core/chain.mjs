@@ -3,12 +3,20 @@
 import { createPublicClient, http, fallback, defineChain, hexToBytes, decodeEventLog } from 'viem';
 import { base, baseSepolia, foundry } from 'viem/chains';
 import { registryAbi, escrowAbi } from './abi.mjs';
-import { applyLinks, changedLinkNames, mirrorKey } from './order.mjs';
+import { applyLinks, changedLinkNames, mirrorKey, cleanChainMenu } from './order.mjs';
 import { parsePushTarget } from './webpush.mjs';
 
 const KNOWN = { [base.id]: base, [baseSepolia.id]: baseSepolia, [foundry.id]: foundry };
 const ACCOUNT_ABI = [{ type: 'function', name: 'orderKey', stateMutability: 'view', inputs: [], outputs: [{ type: 'bytes32' }, { type: 'bytes32' }] }];
-const VAULT_ABI = [{ type: 'function', name: 'vaultOf', stateMutability: 'view', inputs: [{ type: 'uint64' }], outputs: [{ type: 'uint256' }] }];
+const u = (type) => ({ type });
+const VAULT_ABI = [
+  { type: 'function', name: 'vaultOf', stateMutability: 'view', inputs: [u('uint64')], outputs: [u('uint256')] },
+  { type: 'function', name: 'limitsOf', stateMutability: 'view', inputs: [u('uint64')], outputs: [u('uint256'), u('uint256'), u('uint256'), u('uint256'), u('uint256')] },
+  { type: 'function', name: 'capsOf', stateMutability: 'view', inputs: [u('uint64')], outputs: [u('uint64'), u('uint64'), u('uint32'), u('uint96')] },
+  ...['maxFeePerGas', 'maxPriorityFeePerGas', 'maxPreVerificationGas', 'storeDailyBudget', 'storeReserve']
+    .map((name) => ({ type: 'function', name, stateMutability: 'view', inputs: [], outputs: [u('uint256')] })),
+];
+const LIMIT_KEYS = ['maxFeePerGas', 'maxPriorityFeePerGas', 'maxPreVerificationGas', 'dailyBudget'];
 
 export function chainOf(config) {
   return KNOWN[config.chainId] ?? defineChain({
@@ -52,7 +60,8 @@ export function makeReader(config, { batch = false } = {}) {
       pendingAt: at.length ? Math.min(...at) : 0,
       changed: [...changedLinkNames(now, next), ...(Number(encAt) ? ['주문 암호화 키'] : []), ...(pageHash.pendingAt ? ['주문 페이지 버전'] : []), ...(Number(pushRmAt) ? ['새 주문 알림 받는 기기 빼기'] : [])],
     };
-    const menu = applyLinks(JSON.parse(new TextDecoder().decode(hexToBytes(body))), now);
+    // 메뉴 본문은 가게 키 하나로 바로 바뀌므로 모양을 고쳐서 쓴다(번호는 정수, 이름은 한 줄. 작업기록 3.98)
+    const menu = applyLinks(cleanChainMenu(JSON.parse(new TextDecoder().decode(hexToBytes(body)))), now);
     const prices = {};
     const optPrices = {};
     const soldOut = {};
@@ -93,13 +102,25 @@ export function makeReader(config, { batch = false } = {}) {
   /** 가게 번호가 등록돼 있나. getStore와 달리 없는 번호에도 되돌리지 않는다(주인 주소 0). */
   const storeExists = async (storeId) => (await read(reg, 'ownerOf', [BigInt(storeId)])) !== '0x0000000000000000000000000000000000000000';
 
-  /** 영수증 로그에서 새 주문 번호를 찾는다. */
-  function orderIdFromLogs(logs) {
-    for (const l of logs) {
-      try {
-        const e = decodeEventLog({ abi: escrowAbi, data: l.data, topics: l.topics });
-        if (e.eventName === 'OrderPlaced') return Number(e.args.orderId);
-      } catch {}
+  /**
+   * 새 주문 번호를 찾는다. 로그 배열이나 작업 영수증(UserOperation receipt)을 받는다.
+   * 작업 영수증의 logs는 번들러마다 다르다. Pimlico는 그 작업 안의 로그를, Candide는 EntryPoint 이벤트만 준다(2026-12-06 확인, 작업기록 3.94).
+   * 그래서 작업 로그에 없으면 거래 전체 로그(receipt.receipt.logs)에서 찾는다. 한 거래에 다른 작업의 주문이 섞일 수 있으므로
+   * 이 에스크로의 OrderPlaced 가운데 손님(customer, 기본은 영수증의 sender)이 맞는 것만 본다.
+   */
+  function orderIdFromLogs(logsOrReceipt, customer) {
+    const r = Array.isArray(logsOrReceipt) ? null : logsOrReceipt;
+    const sets = r ? [r.logs ?? [], r.receipt?.logs ?? []] : [logsOrReceipt ?? []];
+    const who = (customer ?? r?.sender)?.toLowerCase();
+    const escrow = config.escrow?.toLowerCase();
+    for (const logs of sets) {
+      for (const l of logs) {
+        if (escrow && l.address?.toLowerCase() !== escrow) continue;
+        try {
+          const e = decodeEventLog({ abi: escrowAbi, data: l.data, topics: l.topics });
+          if (e.eventName === 'OrderPlaced' && (!who || e.args.customer.toLowerCase() === who)) return Number(e.args.orderId);
+        } catch {}
+      }
     }
     return null;
   }
@@ -136,5 +157,23 @@ export function makeReader(config, { batch = false } = {}) {
     try { return await pub.readContract({ address: config.gasFund, abi: VAULT_ABI, functionName: 'vaultOf', args: [BigInt(storeId)] }); } catch { return null; }
   }
 
-  return { pub, chain, reg, esc, readStore, readOrder, sealedContentOf, ordersOfCustomer, ordersOfStore, relationOf, now, storeExists, orderIdFromLogs, storeByMirror, pushTargets, pushSlots, orderKeyOf, vaultOf };
+  /**
+   * 가게 금고의 상한(작업기록 3.99). 지금 쓰이는 값 { maxFeePerGas, maxPriorityFeePerGas, maxPreVerificationGas, dailyBudget, reserve }(bigint).
+   * full이면 chosen(가게가 고른 값, 0은 기본값)과 defaults(배포 기본값, reserve 포함)도 붙인다. 금고가 없거나 가게가 고를 수 없는 옛 금고면 null.
+   */
+  async function vaultLimits(storeId, { full = false } = {}) {
+    if (!config.gasFund) return null;
+    const at = (functionName, args) => pub.readContract({ address: config.gasFund, abi: VAULT_ABI, functionName, args });
+    let now;
+    try { now = await at('limitsOf', [BigInt(storeId)]); } catch { return null; }
+    const out = Object.fromEntries([...LIMIT_KEYS, 'reserve'].map((k, i) => [k, BigInt(now[i])]));
+    if (!full) return out;
+    const [chosen, ...defs] = await Promise.all([at('capsOf', [BigInt(storeId)]),
+      ...['maxFeePerGas', 'maxPriorityFeePerGas', 'maxPreVerificationGas', 'storeDailyBudget', 'storeReserve'].map((n) => at(n))]);
+    out.chosen = Object.fromEntries(LIMIT_KEYS.map((k, i) => [k, BigInt(chosen[i])]));
+    out.defaults = Object.fromEntries([...LIMIT_KEYS, 'reserve'].map((k, i) => [k, BigInt(defs[i])]));
+    return out;
+  }
+
+  return { pub, chain, reg, esc, readStore, readOrder, sealedContentOf, ordersOfCustomer, ordersOfStore, relationOf, now, storeExists, orderIdFromLogs, storeByMirror, pushTargets, pushSlots, orderKeyOf, vaultOf, vaultLimits };
 }

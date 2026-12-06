@@ -4,13 +4,13 @@
 // 2026-11-30(작업기록 3.67): 손님이 읽을 말로 고치고, 목록은 접어 둔다. 주의할 항목(빨간 줄)이 있으면 펼치고 주문 버튼 위에도 알린다.
 // 레지스트리 주소·해시 같은 기술 값은 "기술 정보"로 한 번 더 접는다.
 import { esc, kst } from './ui.js';
-import { declaredMirror } from '../../core/order.mjs';
+import { declaredMirror, isHttpsUrl } from '../../core/order.mjs';
 import { recomputePageBuild, pageVersionText } from '../../core/page-build.mjs';
 
 /** payment: 0 토큰 에스크로, 1 PG 선결제, 2 매장 결제(core/order.mjs PAYMENT) */
 export function moneyLine(payment, config) {
   if (payment === 2) return '돈은 매장에서 직접 냅니다. 이 화면에서는 돈이 나가지 않습니다.';
-  if (payment === 1) return '카드 결제는 주문 뒤 열리는 가게의 결제창(PG)에서 합니다. 주문이 취소되면 가게가 돌려줄 금액이 기록에 남습니다.';
+  if (payment === 1) return '카드 결제는 주문 뒤 열리는 가게의 결제창(PG)에서 합니다. 창이 열리지 않으면 주문 상태 화면의 "결제하기"를 누르세요. 주문이 취소되면 가게가 돌려줄 금액이 기록에 남습니다.';
   if (payment === 0) return `음식값은 에스크로(${config.escrow})에 맡겨지고, 매장에서 QR을 확인한 뒤 가게로 갑니다.`;
   return '';
 }
@@ -21,7 +21,7 @@ const row = (id, label, html) => `<li id="${id}"><b>${esc(label)}</b>: <span cla
 export function trustCard(store, config, origin = location.origin) {
   const sec = store.security?.active || {};
   const page = `${origin}/s/${store.storeId}/`;
-  const profiles = Object.values(store.menu.profiles || sec.profiles || {}).filter(Boolean);
+  const profiles = Object.values(store.menu.profiles || sec.profiles || {}).filter(isHttpsUrl); // https 주소만 링크로(작업기록 3.98)
   const declared = declaredMirror(store.menu, origin);
   const pending = store.security?.pendingAt
     ? `<span class="bad">${esc(store.security.changed.join(', ') || '보안 칸')}이(가) ${esc(kst(store.security.pendingAt))}에 바뀔 예정입니다. 가게가 직접 바꾼 것인지 매장에 물어보세요</span>`
@@ -36,7 +36,7 @@ export function trustCard(store, config, origin = location.origin) {
       ${row('t-profile', '공식 프로필', `확인 못 함. 구글 지도·카카오맵에서 상호·주소로 이 가게를 직접 찾아, 웹사이트 칸이 이 페이지 주소인지 보세요.${profiles.length ? ` 가게가 적은 프로필(찾기 힌트): ${profiles.map((u) => `<a href="${esc(u)}" rel="noopener" target="_blank">${esc(u)}</a>`).join(', ')}` : ''}`)}
       ${row('t-route', '가게에서 받은 QR', '확인 못 함. 매장 직원·영수증에서 받은 QR로 왔다면 가장 확실한 근거입니다.')}
       ${row('t-tel', '전화', tel ? `가게가 적은 번호 ${esc(tel)}. 지도 앱의 번호와 같은지는 확인 못 함(다르면 매장에 직접 물어보세요).` : '가게가 적은 번호 없음')}
-      ${row('t-biz', '사업자', store.menu.seller?.bizNo ? `등록번호 ${esc(store.menu.seller.bizNo)}. 휴·폐업 여부는 확인 못 함(국세청 조회).` : '사업자등록번호 없음')}
+      ${row('t-biz', '사업자', store.menu.seller?.bizNo ? `등록번호 ${esc(store.menu.seller.bizNo)}. 휴·폐업 여부는 이 화면에서 확인 못 함. 배달앱·지도 앱에서 이 가게가 지금 영업 중인지 보세요.` : '사업자등록번호 없음')}
       ${row('t-page', '화면 판', '확인 중…')}
     </ul>
     <details class="small"><summary>기술 정보</summary><ul class="trust">

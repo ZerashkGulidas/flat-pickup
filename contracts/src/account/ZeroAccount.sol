@@ -63,6 +63,7 @@ contract ZeroAccount is Account, SignerWebAuthn, ERC7821, Initializable {
     bytes4 private constant SUBMIT_CODE = bytes4(keccak256("submitCode(uint64,bytes32)"));
     bytes4 private constant VAULT_DEPOSIT = bytes4(keccak256("deposit(uint64)"));
     bytes4 private constant VAULT_WITHDRAW = bytes4(keccak256("withdraw(uint64,address,uint256)"));
+    bytes4 private constant VAULT_SET_CAPS = bytes4(keccak256("setCaps(uint64,uint64,uint64,uint32,uint96)"));
 
     // 주문 처리 키(없으면 0, 0). 복제본(계정)의 저장 공간에 있다.
     bytes32 private _okX;
@@ -165,13 +166,14 @@ contract ZeroAccount is Account, SignerWebAuthn, ERC7821, Initializable {
         super.execute(mode, executionData);
     }
 
-    /// 허용 호출: StoreRegistry·OrderEscrow, 계정 자신의 setOrderKey·setSigner, 가게 금고의 deposit(ETH를 보냄)·withdraw.
+    /// 허용 호출: StoreRegistry·OrderEscrow, 계정 자신의 setOrderKey·setSigner, 가게 금고의 deposit(ETH를 보냄)·withdraw·setCaps(작업기록 3.99).
     /// 돈을 보낼 수 있는 곳은 금고 deposit뿐이다.
     function _allowedCall(Execution calldata c) private view returns (bool) {
         if (c.target == _vault && c.callData.length >= 4) {
             bytes4 vs = bytes4(c.callData[0:4]);
             if (vs == VAULT_DEPOSIT) return c.callData.length == 36;
             if (vs == VAULT_WITHDRAW) return c.value == 0 && c.callData.length == 100;
+            if (vs == VAULT_SET_CAPS) return c.value == 0 && c.callData.length == 164;
             return false;
         }
         if (c.value != 0) return false;

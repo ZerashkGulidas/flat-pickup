@@ -22,7 +22,7 @@ abstract contract Base is MiniTest {
     uint128 constant EXEC = 100;
     bytes32 constant CODE = keccak256("demo code 128bit+");
 
-    function bounds() internal pure returns (Bounds memory) {
+    function bounds() internal pure virtual returns (Bounds memory) {
         return Bounds({
             acceptWindowMin: 60,
             acceptWindowMax: 30 minutes,

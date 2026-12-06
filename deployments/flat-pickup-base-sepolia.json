@@ -2,13 +2,20 @@
   "network": "base-sepolia",
   "chainId": 84532,
   "entryPoint": "0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108",
-  "registry": "0x0132f15b144abfe42704b156526739141e5d6c83",
-  "escrow": "0x48d7c1db5e21f27f68e3f32a218a61399e109716",
-  "factory": "0xef8acf2837bddd0f740c657ec8b2e78f2796dc91",
-  "gasFund": "0xf7999b0d1734ddccb547ea90d4f84c2cb93ef33d",
-  "vault": "0xf7999b0d1734ddccb547ea90d4f84c2cb93ef33d",
-  "newOrderDeadline": 1827628783,
+  "registry": "0x90a48a852cd81fd6b5e05b0d5d7e5b8d1ad1e35a",
+  "escrow": "0x29286a58a1b9e02f1d9d018bc0abe0f9022f86b7",
+  "factory": "0xbf020d967e207fa31e721fc57d5e4ee5c98d3d1c",
+  "gasFund": "0x6053cf0623c3f29d01bd8918b4153a7cb0e45104",
+  "vault": "0x6053cf0623c3f29d01bd8918b4153a7cb0e45104",
+  "newOrderDeadline": 1828104704,
+  "unfavorableDelay": 0,
   "stakeEth": "0.001",
-  "deployer": "0xc399CB72Dd2dE19e4F8173865DB4Eb2F87E3436A",
-  "deployedAt": "2026-12-01T02:39:46.179Z"
+  "deployer": "0xe09D54df216328F5Ea8f837de3805BF952E9646d",
+  "deployedAt": "2026-12-06T14:51:47.553Z",
+  "txs": {
+    "registry": "0x91f8ec27cb872bf57f9319846bb735ec2b42421f8446855c5e0d8be853056453",
+    "escrow": "0x380b51164df0595761967e7ffa1f8850d77aabfe78074fd09af63c6e22f2e633",
+    "factory": "0x8ab30edcdbd369a4bccef4d8cd6ef880c32774bcf7590d74e13882e254aaa691",
+    "vault": "0x640c5f60233d7908defcfb90b601617557a45de9b6c59d749ccc45eba97a9e10"
+  }
 }

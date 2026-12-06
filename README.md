@@ -23,7 +23,7 @@ Flat Pickup is an open-source, zero-commission protocol that lets Korean restaur
 1. 메뉴를 알려 줍니다(메뉴판 사진). AI가 메뉴·가격 초안을 만듭니다.
 2. 무료 Cloudflare 계정에 가입합니다(실제 가게라면 가게 명의).
 3. [미러 묶음](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip)을 압축을 풀지 않고 Cloudflare Pages에 그대로 올립니다(Create application 화면 맨 아래 "Continue to Pages" → 직접 올리기). 주소가 `.pages.dev`로 끝나야 합니다.
-4. 휴대폰으로 그 주소의 `/store`를 열어 초안을 붙여 넣고, 알림을 켜고, 가게 계정을 만든 뒤 그 주소로 Base 네트워크 ETH를 조금 보내고(가게 금고. 이 리허설에서는 Base Sepolia 시험넷 ETH), "등록하기"를 누릅니다.
+4. 휴대폰으로 그 주소의 `/store`를 열어 초안을 붙여 넣고(AI를 쓰지 않으면 "AI 없이 직접 적기"), 가게 안에서 "이 휴대폰 위치 쓰기"로 가게 위치를 정하고(꼭 정해야 등록된다. 근처 가게 목록에 나오지 않으려면 "위치를 적지 않기"), 알림을 켜고, 가게 계정을 만든 뒤 그 주소로 Base 네트워크 ETH를 조금 보내고(가게 금고. 이 리허설에서는 Base Sepolia 시험넷 ETH), "등록하기"를 누릅니다.
 
 등록 한 번에 가게 등록, 주문 페이지 버전 약속, 이 주소를 가게의 것으로 적기, 알림 받을 곳, 주문 처리 키(주문마다 인증 없이 접수·준비 완료·코드 확인)가 함께 됩니다. 가입비가 없고, 등록 뒤 가스비는 가게 금고가 냅니다. 가게번호를 넣어 다시 올리기, 알림 앱 설치, 검색엔진(빙·네이버) 알리기는 자동이라 할 일이 없습니다.
 
@@ -36,6 +36,8 @@ Flat Pickup is an open-source, zero-commission protocol that lets Korean restaur
 | 가게 사장 | [사장 안내](https://zerashkgulidas.github.io/flat-pickup/docs/사장_안내.html), AI에 넣을 [등록 도우미](https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup-register/SKILL.html) |
 | 손님 | [손님 안내](https://zerashkgulidas.github.io/flat-pickup/docs/손님_안내.html), AI에 넣을 [손님 지침](https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup/SKILL.html)([붙여 넣기용](skills/instructions.txt)) |
 | 개발자 | [개발자 안내](https://zerashkgulidas.github.io/flat-pickup/docs/개발자_안내.html) |
+| 다른 AI 서비스·앱·POS 개발자 | [연동 안내](https://zerashkgulidas.github.io/flat-pickup/docs/연동_안내.html), 기계가 읽는 [`protocol.json`](https://zerashkgulidas.github.io/flat-pickup/protocol.json)·[`llms.txt`](https://zerashkgulidas.github.io/flat-pickup/llms.txt)·[`abi/`](abi/) |
+| 지자체·상인회 | [지자체·상인회 안내](https://zerashkgulidas.github.io/flat-pickup/docs/지자체_상인회_안내.html) |
 
 ## 플랫픽업이 하지 않는 일
 
@@ -54,18 +56,22 @@ Flat Pickup is an open-source, zero-commission protocol that lets Korean restaur
 | 항목 | 값 |
 |---|---|
 | 체인 | Base Sepolia (체인 ID 84532) |
-| StoreRegistry(정품 레지스트리) | `0x0132f15b144abfe42704b156526739141e5d6c83` |
-| OrderEscrow | `0x48d7c1db5e21f27f68e3f32a218a61399e109716` |
-| ZeroAccountFactory | `0xef8acf2837bddd0f740c657ec8b2e78f2796dc91` |
-| StoreVault(가게 금고) | `0xf7999b0d1734ddccb547ea90d4f84c2cb93ef33d` |
+| StoreRegistry(정품 레지스트리) | `0x90a48a852cd81fd6b5e05b0d5d7e5b8d1ad1e35a` |
+| OrderEscrow | `0x29286a58a1b9e02f1d9d018bc0abe0f9022f86b7` |
+| ZeroAccountFactory | `0xbf020d967e207fa31e721fc57d5e4ee5c98d3d1c` |
+| StoreVault(가게 금고) | `0x6053cf0623c3f29d01bd8918b4153a7cb0e45104` |
 | EntryPoint v0.8 | `0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108` |
-| 미러 묶음 | [release/flat-pickup-mirror.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip), 주문 페이지 빌드 해시 `0x82961b58d91267987b5f52300d0156fe45b68f6a5a09f02fa3435fe35f85142e`(앞 판 묶음 그대로. 가게가 약속한 페이지 버전을 바꾸지 않으려고 이번에는 묶음을 새로 만들지 않았다. 지금 소스로 빌드한 해시는 다를 수 있다) |
+| 미러 묶음 | [release/flat-pickup-mirror.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip), 주문 페이지 빌드 해시 `0xf802dbbfde87f42ea473e4e8237cf4792bf26c2890449afe68800f31ac48a2b8` |
 | 가게 감시 Worker 묶음 | [release/flat-pickup-watch.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-watch.zip) |
 | 손님 지침 지문 | [site/guide-fingerprints.json](https://github.com/ZerashkGulidas/flat-pickup/blob/main/site/guide-fingerprints.json), 각 가게 미러의 `/guide-fingerprints.json` |
 
 - 컨트랙트에는 관리자 키가 없습니다. 운영 값의 상·하한은 배포 때 정해져 바뀌지 않습니다.
 - 컨트랙트 소스는 `contracts/src`입니다. 컴파일러는 solc 0.8.30, 최적화 200회, EVM cancun입니다.
 - 주문 페이지는 재현 가능한 빌드입니다. 이 저장소에서 같은 잠금 파일로 빌드하면 같은 해시가 나옵니다. 가게 미러와의 대조는 `npm run page:verify`로 합니다.
+
+## 바뀌지 않는 주소
+
+저장소, 문서 사이트, `protocol.json`, `llms.txt`, `abi/*.json`, `release/flat-pickup-mirror.zip`의 경로는 바꾸지 않습니다. 파일을 옮겨야 하면 옛 경로에 안내를 남깁니다. 컨트랙트는 고칠 수 없어서, 새 버전은 새 주소로 배포하고 `protocol.json`에 더합니다.
 
 ## 라이선스
 
