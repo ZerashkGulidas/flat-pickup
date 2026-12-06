@@ -186,6 +186,25 @@ export const readFactoryAddressWith = (reader, config) => async (qx, qy) => {
   catch { return reader.pub.readContract({ address: config.factory, abi: factoryAbi, functionName: 'getAddress', args: [qx, qy] }); }
 };
 
+const sameAddr = (a, b) => Boolean(a && b) && String(a).toLowerCase() === String(b).toLowerCase();
+
+/**
+ * 지갑 기록에 적힌 계정 주소가 지금 배포(팩토리)의 것인지 본다(작업기록 3.100).
+ * 주소는 패스키로 불러오거나(recover) 계정을 옮겨 올 때(3.71) 적힌다. 같은 미러 주소에 새 버전 컨트랙트판을 올리면
+ * 옛 팩토리의 계정 주소가 남아, 새 레지스트리에 등록할 수 없고 주문도 옛 계정으로 보내려 한다.
+ * 지금 팩토리의 accountOf(패스키)를 기록에 적고(같으면 그대로) 그 팩토리를 함께 적어 다음부터 묻지 않는다.
+ * 옮겨 온 계정은 그 패스키를 서명자로 쓰는 동안 accountOf가 그 계정을 주므로 지워지지 않는다.
+ * 체인을 읽지 못하면 기록을 그대로 둔다.
+ */
+export async function checkWallet(wallets, reader, config) {
+  const w = wallets.load();
+  if (!w?.address || !w.publicKey || sameAddr(w.factory, config.factory)) return w;
+  const [qx, qy] = splitPublicKey(w.publicKey);
+  let now;
+  try { now = await readFactoryAddressWith(reader, config)(qx, qy); } catch { return w; }
+  return wallets.update({ address: now, factory: config.factory });
+}
+
 /** 배달 코드: keccak256(root, 주문 순번). 순번은 이 계정이 낸 주문 목록에서의 위치다. */
 export function deliveryCode(root, index) {
   return keccak256(concat([root, toHex(BigInt(index), { size: 32 })]));

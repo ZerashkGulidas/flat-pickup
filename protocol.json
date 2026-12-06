@@ -29,8 +29,8 @@
   },
   "mirror": {
     "bundle": "https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip",
-    "sha256": "54f47c04443b318783a143e7f0122d7631380becc37244829000245af1a240d3",
-    "pageBuildHash": "0xf802dbbfde87f42ea473e4e8237cf4792bf26c2890449afe68800f31ac48a2b8",
+    "sha256": "f98f8b6d16867b4023a850f0e35d6dedb61323e5dffdd6f62abd5b41061542b9",
+    "pageBuildHash": "0xd7f8499fb75b1764ea3b472620a1deee77ef9697bd2178243c98b4d3d58bf518",
     "routes": {
       "storePage": "/s/{storeId}/",
       "agentText": "/s/{storeId}/agent.txt",

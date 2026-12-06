@@ -129,6 +129,28 @@ try {
   const nearby = await findNearby({ rpcs: d.config.rpcs, registry: d.config.registry, lat: 37.3925, lng: 126.6395 });
   assert.ok(nearby.some((x) => x.storeId === 2 && x.name === '브라우저 분식' && x.distanceKm < 0.2), '근처 가게 목록에 나온다');
   console.log('· 가게: 등록하면 좌표(메뉴 본문)와 격자 칸(지역 칸)이 체인에, 근처 가게 목록에 나옴');
+  // 옛 기록(작업기록 3.100): 같은 미러 주소에 새 레지스트리판을 올리면 브라우저에 옛 가게번호와 옛 팩토리의 계정 주소가 남는다.
+  // 다른 레지스트리의 번호, 남의 가게 번호(1번), 옛 팩토리의 계정 주소가 있어도 이 계정의 가게(2번)를 연다.
+  for (const rec of ['1', JSON.stringify({ registry: '0x000000000000000000000000000000000000dEaD', id: 2 })]) {
+    await store.evaluate((v) => localStorage.setItem('zo.store.id.v1', v), rec);
+    await store.goto(`${d.url}/store`);
+    await store.waitForSelector('text=가게 번호 2', { timeout: 60000 });
+    const saved = JSON.parse(await store.evaluate(() => localStorage.getItem('zo.store.id.v1')));
+    assert.equal(saved.id, 2, `가게번호 기록 ${rec} → 2`);
+    assert.equal(saved.registry.toLowerCase(), d.config.registry.toLowerCase(), '레지스트리를 함께 적는다');
+  }
+  await store.evaluate(() => {
+    const k = 'zo.wallet.store.v1';
+    const w = JSON.parse(localStorage.getItem(k));
+    Object.assign(w, { address: '0x000000000000000000000000000000000000bEEF', factory: '0x000000000000000000000000000000000000dEaD' });
+    localStorage.setItem(k, JSON.stringify(w));
+  });
+  await store.goto(`${d.url}/store`);
+  await store.waitForSelector('text=가게 번호 2', { timeout: 60000 });
+  const fixedW = await store.evaluate(() => JSON.parse(localStorage.getItem('zo.wallet.store.v1')));
+  assert.equal(fixedW.address.toLowerCase(), acctAddr.toLowerCase(), '옛 팩토리의 계정 주소는 지금 팩토리가 주는 계정으로 바꾼다');
+  assert.equal(fixedW.factory.toLowerCase(), d.config.factory.toLowerCase());
+  console.log('· 가게: 옛 기록(다른 레지스트리의 가게번호, 남의 가게번호, 옛 팩토리의 계정 주소)이 남아 있어도 이 계정의 가게를 연다');
   // 만들 때 받은 PRF 값(작업기록 3.62)이 나중에 인증으로 받는 값과 같아야 새 기기(패스키 동기화)에서 같은 주문 암호화 키·배달 코드가 나온다.
   const same = await store.evaluate(async () => {
     const w = JSON.parse(localStorage.getItem('zo.wallet.store.v1'));

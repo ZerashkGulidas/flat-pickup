@@ -8,7 +8,7 @@ import {
 } from '../../core/order.mjs';
 import { seal } from '../../core/seal.mjs';
 import { escrowAbi } from '../../core/abi.mjs';
-import { walletStore, connect, deliveryCode, readFactoryAddressWith } from './wallet.js';
+import { walletStore, connect, deliveryCode, readFactoryAddressWith, checkWallet } from './wallet.js';
 import { $, esc, won, kst, left, hm, loadConfig, hydratePhotos, photoTag, sellerFooter, busy, showErr } from './ui.js';
 import { optInputs, wireOptInputs } from './opts.js';
 import { mountAiPanel } from './ai-links.js';
@@ -20,9 +20,19 @@ import { mountBackup, needsBackup } from './backup.js';
 const app = $('#app');
 let BRAND = {}; // 미러의 brand.json(loadConfig가 읽는다)
 const wallets = walletStore('customer', { rpName: () => BRAND.name });
+// 이 기기에 남기는 내 주문 기록(주문 번호 → 담은 메뉴·금액·주문 순번). 체인에 없는 것만 적는다.
+// 주문 번호는 에스크로마다 1부터라, 같은 미러 주소에 새 버전 컨트랙트판이 올라오면 옛 기록과 번호가 겹친다(작업기록 3.100).
+// 그래서 에스크로 주소를 함께 적고, 읽을 때 에스크로와 가게번호가 체인의 그 주문과 맞는 기록만 쓴다(앞 판 기록은 에스크로가 없다).
 const LOCAL_ORDERS = 'zo.orders.v1';
-const localOrders = () => { try { return JSON.parse(localStorage.getItem(LOCAL_ORDERS)) || {}; } catch { return {}; } };
-const saveLocalOrder = (o) => { const all = localOrders(); all[o.orderId] = o; localStorage.setItem(LOCAL_ORDERS, JSON.stringify(all)); };
+const allLocalOrders = () => { try { return JSON.parse(localStorage.getItem(LOCAL_ORDERS)) || {}; } catch { return {}; } };
+const saveLocalOrder = (config, o) => { const all = allLocalOrders(); all[o.orderId] = { ...o, escrow: config.escrow }; localStorage.setItem(LOCAL_ORDERS, JSON.stringify(all)); };
+/** 체인의 주문 o(readOrder 결과)에 맞는 이 기기 기록. 없거나 다른 배포·다른 가게의 기록이면 null. */
+function localOrderFor(config, o, all = allLocalOrders()) {
+  const l = all[Number(o.orderId)];
+  if (!l || Number(l.storeId) !== Number(o.storeId)) return null;
+  if (l.escrow && String(l.escrow).toLowerCase() !== String(config.escrow).toLowerCase()) return null;
+  return l;
+}
 
 // 보안 칸 변경 예정(작업기록 3.40). 결제 링크·주소·전화가 바뀔 예정이면 S1·S2 위에 알린다. 적용 전까지는 지금 값을 쓴다.
 const pendingNote = (store) => (store.security?.pendingAt
@@ -42,6 +52,7 @@ async function route() {
   try { loaded = await loadConfig(); } catch (e) { return showError(e); }
   const { config, reader } = loaded;
   BRAND = loaded.brand || {};
+  await checkWallet(wallets, reader, config); // 옛 배포의 계정 주소가 남아 있으면 지운다(작업기록 3.100)
   const p = location.pathname.split('/').filter(Boolean);
   try {
     // 미러는 자기 가게번호만 다룬다(명세 7.2). 미러 함수도 막지만, 함수 없는 정적 미러를 위해 여기서도 막는다.
@@ -315,7 +326,7 @@ async function confirmPage(config, reader, storeId) {
         menuVersion: store.menuVersion, pickupAt: BigInt(pickupAt), sealedContent: sealed,
       }] }) }]);
       const orderId = reader.orderIdFromLogs(receipt);
-      saveLocalOrder({ orderId, storeId, index, lines: frag.lines, total: priced.total, payment, storeName: store.menu.seller?.name });
+      saveLocalOrder(config, { orderId, storeId, index, lines: frag.lines, total: priced.total, payment, storeName: store.menu.seller?.name });
       notifyStore(store.menu.notify, orderId);
       // 카드 결제창은 새 창으로 바로 연다. 브라우저가 막으면 주문 상태 화면의 "결제하기"로 연다(작업기록 3.98).
       if (payment === 1 && isHttpsUrl(store.menu.payLink)) window.open(store.menu.payLink, '_blank', 'noopener');
@@ -377,7 +388,7 @@ async function statusPage(config, reader, storeId, orderId) {
   const w = wallets.load();
   let account = null;
   if (w) account = await connect(config, reader, w, { storeId });
-  const local = localOrders()[orderId];
+  const allLocal = allLocalOrders();
   // 상태 부분(#st)만 5초마다 다시 그린다. 아래 안내 칸(다음부터 AI 대화로 주문하기)은 처음 한 번 붙이고,
   // 내 주문이 정산 완료가 되면 "AI에 기억시키기"를 넣어 한 번 더 그린다(작업기록 3.38: 기억은 음식을 받은 뒤에만).
   // 정산 전에는 접어 두고, 정산 뒤(기억시키기)에는 펼친다(작업기록 3.67).
@@ -396,6 +407,7 @@ async function statusPage(config, reader, storeId, orderId) {
   };
   const draw = async () => {
     const o = await reader.readOrder(orderId);
+    const local = localOrderFor(config, o, allLocal);
     const now = await reader.now();
     const s = Number(o.status);
     const mine = account && o.customer.toLowerCase() === account.address.toLowerCase();
@@ -403,9 +415,9 @@ async function statusPage(config, reader, storeId, orderId) {
     if (panelFor !== want) { panelFor = want; panel(want ? { orderId } : null); }
     let code = null;
     if (mine && (s === 3 || s === 4)) {
-      let index = local?.index;
-      if (index == null) index = (await reader.ordersOfCustomer(account.address, 0, 1000)).map(Number).indexOf(orderId);
-      const c = deliveryCode(w.root, index);
+      // 기록한 순번이 맞지 않으면(다른 기기에서 주문, 옛 기록) 체인의 내 주문 목록에서 순번을 다시 찾는다
+      let c = local?.index == null ? null : deliveryCode(w.root, local.index);
+      if (!c || keccak256(c) !== o.codeHash) c = deliveryCode(w.root, (await reader.ordersOfCustomer(account.address, 0, 1000)).map(Number).indexOf(orderId));
       if (keccak256(c) === o.codeHash) code = c;
     }
     const steps = [['주문', s >= 1], ['가게 접수', s >= 3 && s !== 7], ['준비 완료', s >= 4 && s !== 7], ['받음', s === 6]];
@@ -482,7 +494,8 @@ async function myOrders(config, reader) {
   const { address } = await connect(config, reader, w);
   const ids = (await reader.ordersOfCustomer(address, 0, 1000)).map(Number).reverse();
   const rows = await Promise.all(ids.slice(0, 30).map((id) => reader.readOrder(id)));
-  const local = localOrders();
+  const all = allLocalOrders();
+  const local = Object.fromEntries(rows.map((o) => [Number(o.orderId), localOrderFor(config, o, all)]).filter(([, l]) => l));
   app.innerHTML = `<div class="card"><h1>내 주문</h1>
     ${rows.length ? `<table><tr><th>주문</th><th>가게</th><th>상태</th><th></th></tr>${rows.map((o) => `<tr>
       <td><a href="/s/${o.storeId}/o/${o.orderId}">#${o.orderId}</a>${local[o.orderId]?.total ? `<div class="muted small">${won(local[o.orderId].total)}</div>` : ''}</td><td>${esc(local[o.orderId]?.storeName || `가게 ${o.storeId}`)}</td><td>${STATUS[Number(o.status)]}</td>

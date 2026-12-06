@@ -104,8 +104,14 @@ try {
   const storeCall = (fn, args) => sendCalls(bundler, d.storeOwner, [{ to: d.info.escrow, data: encodeFunctionData({ abi: escrowAbi, functionName: fn, args }) }], { paymaster: pm });
   await storeCall('accept', [1n, toHex(0, { size: 32 })]);
   await storeCall('markReady', [1n]);
+  // 이 기기의 주문 기록에 적힌 순번이 틀려도(옛 기록, 작업기록 3.100) 체인의 내 주문 목록에서 순번을 다시 찾아 코드를 보인다
+  const setLocal = (patch) => page.evaluate((p) => { const k = 'zo.orders.v1'; const all = JSON.parse(localStorage.getItem(k)); Object.assign(all['1'], p); localStorage.setItem(k, JSON.stringify(all)); }, patch);
+  const local1 = await page.evaluate(() => JSON.parse(localStorage.getItem('zo.orders.v1'))['1']);
+  assert.equal(local1.escrow.toLowerCase(), d.info.escrow.toLowerCase(), '주문 기록에 에스크로를 함께 적는다');
+  await setLocal({ index: 7 });
   await page.reload();
   await page.waitForSelector('#qr[src^="data:image/png"]', { timeout: 30000 });
+  await setLocal({ index: local1.index });
   await page.screenshot({ path: `${shots}/3-status.png`, fullPage: true });
   // 주문 상태 화면에도 안내 칸이 있고, 5초마다 상태를 다시 그려도 사라지지 않는다
   await page.waitForSelector('#ai-panel #ai-claude', { state: 'attached' });
@@ -123,6 +129,16 @@ try {
   await page.goto(`${d.url}/me`);
   await page.waitForSelector('table');
   assert.match(await page.locator('table').textContent(), /정산 완료/);
+  assert.match(await page.locator('table').textContent(), /23,500원/, '이 기기 기록의 금액');
+  // 다른 배포(에스크로)의 같은 번호 기록은 쓰지 않는다(작업기록 3.100: 같은 미러 주소에 새 버전판을 올리면 번호가 겹친다)
+  await setLocal({ escrow: '0x000000000000000000000000000000000000dEaD' });
+  await page.reload();
+  await page.waitForSelector('table');
+  assert.doesNotMatch(await page.locator('table').textContent(), /23,500원|다시 주문/, '다른 배포의 기록은 쓰지 않는다');
+  await setLocal({ escrow: local1.escrow });
+  await page.reload();
+  await page.waitForSelector('table');
+  console.log('· 이 기기의 주문 기록: 순번이 틀려도 코드 QR, 다른 배포의 같은 번호 기록은 쓰지 않음');
   await page.screenshot({ path: `${shots}/4-me.png`, fullPage: true });
   console.log('· 코드 확인 → 정산 완료, 내 주문 목록에 표시');
   // 정산 완료된 내 주문의 상태 화면에서만 AI에 기억시키기가 열린다. 가게를 (체인 ID, 레지스트리, 가게번호)로 고정한다.

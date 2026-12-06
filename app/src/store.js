@@ -11,7 +11,7 @@ import { moveInPage, moveOutPage } from './move.js';
 import { unseal, keyPairFromSeed } from '../../core/seal.mjs';
 import { registryAbi, escrowAbi, vaultAbi } from '../../core/abi.mjs';
 import QRCode from 'qrcode';
-import { walletStore, connect, readFactoryAddressWith } from './wallet.js';
+import { walletStore, connect, readFactoryAddressWith, checkWallet } from './wallet.js';
 import { $, esc, won, kst, left, hm, loadConfig, resetConfig, busy, showErr, friendly } from './ui.js';
 import { PAGE_BUILD_PATH } from '../../core/page-build.mjs';
 import { regionOf, geoField, parseLatLng } from '../../core/near.mjs';
@@ -34,7 +34,35 @@ function setDelay(sec) {
   Object.assign(D, n === 0 ? { on: false, after: '바로', at: '바로', cancel: '' } : { on: true, after: `${t} 뒤`, at: `${t} 뒤에`, cancel: ' 그 사이 취소할 수 있습니다.' });
 }
 const wallets = walletStore('store', { rpName: () => BRAND.name });
+// 이 기기의 가게번호 기록: { registry, id }(앞 판은 번호만 적었다). 열 때마다 그 레지스트리에서 이 계정의 가게인지 확인한다(작업기록 3.100).
 const STORE_KEY = 'zo.store.id.v1';
+const sameAddr = (a, b) => Boolean(a && b) && String(a).toLowerCase() === String(b).toLowerCase();
+function loadStoreRec() {
+  const raw = localStorage.getItem(STORE_KEY);
+  if (!raw) return null;
+  if (/^\d+$/.test(raw)) return { id: Number(raw) };
+  try { const r = JSON.parse(raw); return Number(r?.id) > 0 ? { registry: r.registry, id: Number(r.id) } : null; } catch { return null; }
+}
+const saveStoreRec = (config, id) => localStorage.setItem(STORE_KEY, JSON.stringify({ registry: config.registry, id: Number(id) }));
+/**
+ * 이 계정의 가게번호. 기록이 있으면 지금 레지스트리에서 그 가게의 주인이 이 계정인지 보고, 아니면 버리고 체인에서 다시 찾는다.
+ * 같은 미러 주소에 새 버전 컨트랙트판을 올리면 옛 레지스트리의 번호가 남아 있다(리허설 재배포에서 찾음). 지갑을 바꿨을 때도 같다.
+ */
+async function myStoreId(config, reader, account) {
+  const rec = loadStoreRec();
+  if (rec && (!rec.registry || sameAddr(rec.registry, config.registry))) {
+    const owner = await reader.pub.readContract({ ...reader.reg, functionName: 'ownerOf', args: [BigInt(rec.id)] });
+    if (sameAddr(owner, account)) {
+      if (!rec.registry) saveStoreRec(config, rec.id);
+      return rec.id;
+    }
+  }
+  if (rec) localStorage.removeItem(STORE_KEY);
+  const mine = await reader.pub.readContract({ ...reader.reg, functionName: 'storesOf', args: [account] });
+  const id = Number(mine.at(-1) ?? 0);
+  if (id) saveStoreRec(config, id);
+  return id;
+}
 const ZERO32 = toHex(0, { size: 32 });
 const ACCOUNT_ABI = [{ type: 'function', name: 'setOrderKey', inputs: [{ type: 'bytes32' }, { type: 'bytes32' }], outputs: [], stateMutability: 'nonpayable' }];
 const setOrderKeyCall = (acct, x, y) => ({ to: acct.address, data: encodeFunctionData({ abi: ACCOUNT_ABI, functionName: 'setOrderKey', args: [x, y] }) });
@@ -51,7 +79,7 @@ async function main() {
   const { config, rawConfig, reader, brand } = await loadConfig();
   BRAND = brand || {};
   try { setDelay((await reader.pub.readContract({ ...reader.reg, functionName: 'getBounds' })).unfavorableDelay); } catch {}
-  const w = wallets.load();
+  const w = await checkWallet(wallets, reader, config);
   // 계정 옮겨 오기(작업기록 3.71): 가게가 주문 페이지 주소를 바꿨을 때 새 주소에서 옛 계정을 이어 쓴다.
   if (location.pathname.startsWith('/store/move-in') || w?.pendingMove) {
     return moveInPage(app, { wallets, label: `${BRAND.name || location.hostname} 가게`, reader, config, onDone: () => { localStorage.removeItem(STORE_KEY); location.replace('/store'); } });
@@ -60,12 +88,7 @@ async function main() {
   if (!w) return registerPage(config, reader, null, null);
   let acct = await connect(config, reader, w);
   const keys = await keyPairFromSeed(w.root);
-  let storeId = Number(localStorage.getItem(STORE_KEY)) || 0;
-  if (!storeId) {
-    const mine = await reader.pub.readContract({ ...reader.reg, functionName: 'storesOf', args: [acct.address] });
-    storeId = Number(mine.at(-1) ?? 0);
-    if (storeId) localStorage.setItem(STORE_KEY, String(storeId));
-  }
+  let storeId = await myStoreId(config, reader, acct.address);
   if (location.pathname.startsWith('/store/backup')) {
     if (storeId) acct = await connect(config, reader, w, { storeId, storeOwner: true });
     return backupPage({ config, reader, acct, keys, storeId });
@@ -494,7 +517,7 @@ function registerPage(config, reader, acct, keys) {
       // ⑤ 가게 금고(작업기록 3.69): 이 작업의 가스는 가게 계정이 자기 ETH로 내고, 남는 돈을 새 가게번호의 금고에 넣는다.
       await acct.sendWithDeposit((value) => [...calls, vaultDepositCall(config, next, value)]);
       await acct.setOrderSigner(webCryptoOrderSigner(ok.privateKey));
-      localStorage.setItem(STORE_KEY, String(next));
+      saveStoreRec(config, next);
       saveDraft('');
       saveGeo(null);
       resetConfig();
