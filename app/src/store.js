@@ -7,16 +7,16 @@ import { subscribeThisDevice, existingDeviceTarget } from '../../core/webpush.mj
 import { createOrderKey, orderSignerFor, loadOrderKey, webCryptoOrderSigner } from './orderkey.js';
 import { scanQr } from './qr.js';
 import { VAULT_LOW_WEI } from '../../core/alert.mjs';
-import { moveInPage, moveOutPage } from './move.js';
+import { moveInPage, moveOutPage, moveOutMissing } from './move.js';
 import { unseal, keyPairFromSeed } from '../../core/seal.mjs';
 import { registryAbi, escrowAbi, vaultAbi } from '../../core/abi.mjs';
-import QRCode from 'qrcode';
 import { walletStore, connect, readFactoryAddressWith, checkWallet } from './wallet.js';
 import { $, esc, won, kst, left, hm, loadConfig, resetConfig, busy, showErr, friendly } from './ui.js';
 import { PAGE_BUILD_PATH } from '../../core/page-build.mjs';
 import { regionOf, geoField, parseLatLng } from '../../core/near.mjs';
 import { mountMenuForm } from './menu-form.js';
 import { mountBackup, needsBackup, seedFromPasskey } from './backup.js';
+import { VAULT_MIN_WEI, ordersLeft, ethText, vaultDepositCall, fundBox, fundUrl } from './fund.js';
 
 /** 이 미러가 내는 주문 페이지 빌드 해시(/page-build.json, 명세 8.2). 없으면 null. */
 async function mirrorPageHash() {
@@ -82,8 +82,10 @@ async function main() {
   const w = await checkWallet(wallets, reader, config);
   // 계정 옮겨 오기(작업기록 3.71): 가게가 주문 페이지 주소를 바꿨을 때 새 주소에서 옛 계정을 이어 쓴다.
   if (location.pathname.startsWith('/store/move-in') || w?.pendingMove) {
-    return moveInPage(app, { wallets, label: `${BRAND.name || location.hostname} 가게`, reader, config, onDone: () => { localStorage.removeItem(STORE_KEY); location.replace('/store'); } });
+    return moveInPage(app, { wallets, label: `${BRAND.name || location.hostname} 가게`, reader, config, who: 'store', onDone: () => { localStorage.removeItem(STORE_KEY); location.replace('/store'); } });
   }
+  const moveOut = location.pathname.startsWith('/store/move-out');
+  if (moveOut && !w) return moveOutMissing(app, '이 휴대폰(이 브라우저)에는 이 주소의 가게 계정이 없습니다.');
   // 처음 온 사장은 바로 등록 화면을 본다(리허설 #1, 작업기록 3.64).
   if (!w) return registerPage(config, reader, null, null);
   let acct = await connect(config, reader, w);
@@ -93,13 +95,14 @@ async function main() {
     if (storeId) acct = await connect(config, reader, w, { storeId, storeOwner: true });
     return backupPage({ config, reader, acct, keys, storeId });
   }
+  if (moveOut && !storeId) return moveOutMissing(app, '이 계정에는 이 레지스트리의 가게가 없습니다.');
   if (!storeId) return registerPage(config, reader, acct, keys);
   // 등록 뒤의 모든 작업은 이 가게 금고가 낸다(작업기록 3.69)
   acct = await connect(config, reader, w, { storeId, storeOwner: true });
   // 이 기기의 주문 처리 키가 체인에 등록된 키와 같으면 접수·준비 완료·코드 확인은 인증 없이 그 키로 보낸다(작업기록 3.62).
   try { const signer = await orderSignerFor(acct.address, reader); if (signer) await acct.setOrderSigner(signer); } catch {}
   const ctx = { config, rawConfig, reader, acct, keys, storeId };
-  if (location.pathname.startsWith('/store/move-out')) return moveOutPage(app, { wallets, acct, storeId, who: 'store', reader, config });
+  if (moveOut) return moveOutPage(app, { wallets, acct, storeId, who: 'store', reader, config });
   if (location.pathname.startsWith('/store/manage')) return managePage(ctx);
   return ordersPage(ctx);
 }
@@ -165,38 +168,7 @@ function draftPreview(text, { forUpdate = false } = {}) {
 }
 
 // 가게 금고(작업기록 3.69): 등록 때 가게 계정 주소로 Base ETH를 보내 두면, 등록 서명 한 번에 가스를 내고 남은 돈을 금고에 넣는다.
-// 금액은 예시값이다. 주문 1건(손님 주문 + 가게 세 동작)이 약 0.00001 ETH(작업기록 3.32 시험넷 실측, 추정).
-const VAULT_MIN_WEI = 200_000_000_000_000n; // 0.0002 ETH: 등록 가스 + 주문 십여 건
-const VAULT_SUGGEST_ETH = '0.003'; // 주문 약 300건
-const ordersLeft = (wei) => Number(wei / 10_000_000_000_000n);
-const vaultDepositCall = (config, storeId, value) => ({ to: config.gasFund, value, data: encodeFunctionData({ abi: vaultAbi, functionName: 'deposit', args: [BigInt(storeId)] }) });
-const ethText = (wei) => `${Number(formatEther(wei)).toLocaleString('ko-KR', { maximumFractionDigits: 6 })} ETH`;
-
-/** 가게 계정 주소 칸: 주소, 복사 버튼, QR, 잔액(5초마다 새로 읽음). onBalance(잔액)를 부른다. 멈추는 함수를 돌려준다. */
-function fundBox(box, reader, address, onBalance) {
-  box.innerHTML = `<div class="note"><b>이 주소로 Base 네트워크 ETH를 보내 주세요</b>
-    <p class="small"><code id="acct-addr">${esc(address)}</code></p>
-    <p><button class="ghost small" id="copy-addr">주소 복사</button> <span id="copy-state" class="muted small"></span></p>
-    <img id="addr-qr" alt="가게 계정 주소 QR" width="180" height="180">
-    <ul class="small">
-      <li>거래소 출금 화면에서 <b>네트워크는 Base</b>를 고르세요. 다른 네트워크로 보내면 받지 못합니다. ETH의 네트워크 목록에 Base가 없는 거래소가 많으니, 없으면 등록 도우미(AI)에게 물어보세요.</li>
-      <li>최소 ${ethText(VAULT_MIN_WEI)}, 권장 ${VAULT_SUGGEST_ETH} ETH(주문 약 ${ordersLeft(BigInt(Number(VAULT_SUGGEST_ETH) * 1e18))}건분, 추정). 손님 주문 기록 비용(가스)으로만 쓰이고, 수수료가 아닙니다.</li>
-      <li>가족·단골이 대신 보내도 됩니다. 나중에 관리 화면에서 더 채우거나 꺼낼 수 있습니다.</li></ul>
-    <p>지금 이 주소의 잔액: <b id="bal">확인 중…</b></p></div>`;
-  QRCode.toDataURL(address, { margin: 1, width: 180 }).then((u) => { const i = box.querySelector('#addr-qr'); if (i) i.src = u; }).catch(() => {});
-  box.querySelector('#copy-addr').onclick = async () => {
-    try { await navigator.clipboard.writeText(address); box.querySelector('#copy-state').textContent = '복사했습니다'; }
-    catch { box.querySelector('#copy-state').textContent = '주소를 길게 눌러 복사하세요'; }
-  };
-  let stopped = false;
-  const tick = async () => {
-    if (stopped) return;
-    try { const b = await reader.pub.getBalance({ address }); const el = box.querySelector('#bal'); if (el) el.textContent = ethText(b); onBalance(b); } catch {}
-    if (!stopped) setTimeout(tick, 5000);
-  };
-  tick();
-  return () => { stopped = true; };
-}
+// 금액·주소 칸·금고 채우기 링크는 fund.js(주문 페이지의 "남이 대신 채우기"와 함께 쓴다, 작업기록 3.102).
 
 // ---------- 가게 금고의 가스 값 상한(작업기록 3.99) ----------
 // 금고가 대신 내는 가스의 상한은 배포 기본값이 있고, 가게가 바꿀 수 있다(0은 기본값). 수수료가 상한을 넘으면 손님 주문과 접수가 멈추므로
@@ -954,6 +926,8 @@ async function managePage(ctx, flash = '') {
     <p>금고 잔액: <b id="vault-bal">확인 중…</b></p>
     <details id="vault-fill"><summary>금고 채우기</summary><div id="vault-fund"></div>
       <button class="wide" id="vault-in" disabled>가게 계정의 ETH를 금고에 넣기(지문·얼굴 인증)</button></details>
+    <p><button class="ghost" id="vault-share">금고 채우기 링크 보내기</button> <span id="vault-share-state" class="muted small"></span></p>
+    <p class="muted small">가족·단골·상인회가 링크를 열면 지갑 앱으로 이 가게 금고에 바로 넣을 수 있습니다(거래소만 있으면 가게 계정 주소로 보내고 위 "금고에 넣기"를 누르세요).</p>
     <h3 id="caps">가스 값 상한</h3>
     <p class="muted small">금고가 대신 내는 가스의 상한입니다. 평소에는 그대로 두면 됩니다. Base 수수료가 크게 올라 상한을 넘으면 손님 주문과 접수가 멈추니, 그때 올리세요(올리는 일은 상한에 막히지 않습니다). 올려도 하루에 금고에서 나갈 수 있는 돈은 하루 대납액까지입니다.</p>
     <div id="caps-box" class="small">확인 중…</div>
@@ -1023,7 +997,7 @@ async function managePage(ctx, flash = '') {
       <p class="small">${acct.usesOrderKey ? '이 휴대폰의 열쇠가 등록돼 있습니다.' : '이 휴대폰의 열쇠는 등록돼 있지 않습니다.'}</p>
       <button class="ghost" id="ok-clear">등록된 열쇠 지우기(지문·얼굴 인증)</button>
       <h3>다른 주소로 옮기기</h3>
-      <p class="muted small">주문 페이지를 새 주소(새 Cloudflare 프로젝트)로 옮길 때, 이 가게 계정을 새 주소의 패스키로 옮깁니다. 새 주소의 /store/move-in에서 시작하세요.</p>
+      <p class="muted small">주문 페이지를 새 주소(새 Cloudflare 프로젝트)로 옮길 때, 이 가게 계정을 새 주소의 패스키로 옮깁니다. 새 주소에서 패스키를 만들고 이 주소를 새 창으로 열어 서명합니다(복사·붙여 넣기 없음).</p>
       <p><a class="button" href="/store/move-out">이 가게 계정을 새 주소로 옮기기</a></p>
       ${served ? '' : mirrorConfigCard(config, storeId, ctx.rawConfig)}
     </details></div>`;
@@ -1183,6 +1157,16 @@ async function managePage(ctx, flash = '') {
   };
   $('#vault-fill').addEventListener('toggle', openFill);
   openFill();
+  // 금고 채우기 링크(작업기록 3.102): 손님 주문 페이지가 열리는 주소(이 주소가 이 가게를 다루면 여기, 아니면 가게가 적은 첫 주소)
+  $('#vault-share').onclick = async () => {
+    const origin = served ? location.origin : (active?.mirrors?.[0] ? new URL(active.mirrors[0]).origin : location.origin);
+    const url = fundUrl(origin, storeId);
+    const say = (t) => { $('#vault-share-state').textContent = t; };
+    try {
+      if (navigator.share) { await navigator.share({ title: `${store.menu.seller?.name || '가게'} 금고 채우기`, text: '이 가게의 주문 기록 비용(가스) 금고를 채워 주세요.', url }); say(''); return; }
+    } catch (e) { if (e?.name === 'AbortError') return; }
+    try { await navigator.clipboard.writeText(url); say('링크를 복사했습니다. 문자·카톡에 붙여 넣으세요.'); } catch { say(url); }
+  };
   $('#vault-in').onclick = async () => {
     $('#err').textContent = '';
     const done = busy($('#vault-in'), '지문·얼굴 인증 뒤 넣는 중…');

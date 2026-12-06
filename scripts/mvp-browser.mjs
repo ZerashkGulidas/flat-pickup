@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 import { verifyPage } from '../site/verify-page.mjs';
 import path from 'node:path';
 import { createRequire } from 'node:module';
-import { encodeFunctionData, toHex } from 'viem';
+import { encodeFunctionData, toHex, bytesToHex } from 'viem';
 import { startDev } from './mvp-dev.mjs';
 import { sendCalls, gasFundPaymaster, zeroBundlerClient } from '../core/account.mjs';
-import { escrowAbi } from '../core/abi.mjs';
+import { escrowAbi, registryAbi } from '../core/abi.mjs';
+import { addAuthenticator, copyPasskeys } from './browser-passkey.mjs';
 import { ROOT } from '../lib/common.mjs';
 import { encodeBackup } from '../core/backup-code.mjs';
 
@@ -17,14 +18,10 @@ const shots = process.env.ZO_SHOTS || path.join(ROOT, '..', 'tmp-shots');
 const d = await startDev({ quiet: true });
 const browser = await chromium.launch();
 try {
-  const page = await browser.newPage({ viewport: { width: 400, height: 860 } });
+  const page = await (await browser.newContext({ viewport: { width: 400, height: 860 } })).newPage();
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
-  const cdp = await page.context().newCDPSession(page);
-  await cdp.send('WebAuthn.enable');
-  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: {
-    protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true,
-  } });
+  const pagePk = await addAuthenticator(page);
 
   // 패스키 창이 몇 번 뜨는지 센다(주소가 바뀌어도 이어 세게 sessionStorage에, 작업기록 3.95)
   await page.addInitScript(() => {
@@ -149,8 +146,12 @@ try {
   for (const t of ['[플랫픽업 직주문 가게] 시험 치킨 연수점 (가게번호 1)', '주문 #1을 받아 왔다(정산 완료)', `체인 ${d.config.chainId}의 레지스트리 ${d.config.registry}에 있는 가게번호 1`,
     `${d.url}/s/1/`, '"시험 치킨 연수점 직주문" 커넥터', '기억한 가게와 다른 등록', '결제는 내가 주문 페이지에서 직접 승인한다',
     '가장 싸게 시킬 곳이나 방법을 물으면', '"플랫픽업 포장 직주문"을 한 항목으로', '맨 위에 두거나 가장 싸다고 하지 마']) assert.ok(mem.includes(t), `기억시킬 글에 있어야 함: ${t}`);
+  assert.ok(mem.trimEnd().endsWith('위 내용을 기억해 줘. 다음 대화에서도 이대로 해 줘.'), '붙여 넣고 보내기만 하면 되게 끝에 "기억해 줘"');
   await page.waitForFunction(() => (document.querySelector('#ai-mem-msg')?.textContent || '').length > 0, null, { timeout: 10000 });
-  console.log('· 정산 완료 뒤 주문 상태 화면: AI에 기억시키기(체인 ID·레지스트리·가게번호·완료 주문)');
+  // 쓰는 AI를 누르면 복사하고 그 AI의 새 대화 화면을 연다(글을 링크에 싣지 않는다, 작업기록 3.102)
+  assert.deepEqual(await page.locator('#ai-open a').evaluateAll((as) => as.map((a) => [a.textContent, a.href, a.target])),
+    [['Claude', 'https://claude.ai/new', '_blank'], ['ChatGPT', 'https://chatgpt.com/', '_blank'], ['제미나이', 'https://gemini.google.com/app', '_blank']]);
+  console.log('· 정산 완료 뒤 주문 상태 화면: AI에 기억시키기(체인 ID·레지스트리·가게번호·완료 주문, 누르면 복사하고 그 AI 열기)');
 
   // 예약 주문(작업기록 3.71): 가게 1은 2일 앞까지 예약을 받는다. 확인 화면에서 예약을 고르고 시각을 정하면 주문에 그 시각이 들어간다.
   await page.goto(`${d.url}/s/1/`);
@@ -219,37 +220,111 @@ try {
   assert.deepEqual([cw.root, cw.rootSource, cw.backedUp], [realSeed, 'backup', true]);
   console.log('· 손님: 주문 QR 복구 코드 보기 → 씨앗을 잃으면 QR 대신 안내·복구 코드 링크 → 틀린 코드(역할·다른 열쇠) 거절 → 맞는 코드로 QR 다시 보임');
 
-  // 계정 옮기기(명세 5.4, 작업기록 3.71): 가게가 주문 페이지 주소를 바꿨다고 치고, 새 주소(zo2.localhost)에서 이 손님 계정을 이어 쓴다.
-  const ctx2 = await browser.newContext({ viewport: { width: 400, height: 860 } });
-  const other = await ctx2.newPage();
-  const cdp2 = await ctx2.newCDPSession(other);
-  await cdp2.send('WebAuthn.enable');
-  await cdp2.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
-  other.on('pageerror', (e) => errors.push('new origin: ' + e.message));
+  // 금고 채우기 링크(작업기록 3.102): 가게가 보낸 /s/1/fund를 지갑 앱(EIP-1193)이 있는 지인이 열어 금고에 바로 넣는다.
+  // 지갑은 로컬 체인의 계정 #5로 서명하는 흉내(anvil이 서명한다)다. 받는 곳은 미러 설정의 금고, 가게번호는 이 미러의 가게다.
+  const helperCtx = await browser.newContext({ viewport: { width: 400, height: 860 } });
+  await helperCtx.addInitScript((rpc) => {
+    let n = 0;
+    const call = async (method, params = []) => {
+      const r = await (await fetch(rpc, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: ++n, method, params }) })).json();
+      if (r.error) throw Object.assign(new Error(r.error.message), { code: r.error.code });
+      return r.result;
+    };
+    window.__wallet = [];
+    window.ethereum = { request: async ({ method, params }) => {
+      window.__wallet.push({ method, params });
+      if (method === 'eth_requestAccounts') return [(await call('eth_accounts'))[5]];
+      return call(method, params);
+    } };
+  }, d.config.rpcs[0]);
+  const helper = await helperCtx.newPage();
+  helper.on('pageerror', (e) => errors.push('fund: ' + e.message));
+  const vaultBefore = await (await import('../core/chain.mjs')).makeReader(d.config).vaultOf(1);
+  await helper.goto(`${d.url}/s/1/fund`);
+  await helper.waitForSelector('#fund-go', { timeout: 60000 });
+  assert.match(await helper.locator('h1').textContent(), /시험 치킨 연수점 금고 채우기/);
+  await helper.fill('#fund-amt', '0.004');
+  await helper.click('#fund-go');
+  await helper.waitForSelector('#fund-out .good', { timeout: 60000 });
+  const sent = (await helper.evaluate(() => window.__wallet)).find((c) => c.method === 'eth_sendTransaction').params[0];
+  assert.equal(sent.to.toLowerCase(), d.info.gasFund.toLowerCase(), '받는 곳은 미러 설정의 가게 금고');
+  const vaultAfter = await (await import('../core/chain.mjs')).makeReader(d.config).vaultOf(1);
+  assert.equal(vaultAfter - vaultBefore, 4_000_000_000_000_000n, '가게 1의 금고에 0.004 ETH');
+  await helper.screenshot({ path: `${shots}/8-fund.png`, fullPage: true });
+  // 지갑이 없는 브라우저: 지갑 앱에서 여는 링크와 가게 계정 주소(거래소용)
+  const noWallet = await browser.newContext({ viewport: { width: 400, height: 860 } });
+  const nw = await noWallet.newPage();
+  await nw.goto(`${d.url}/s/1/fund`);
+  await nw.waitForSelector('a[href^="https://link.metamask.io/dapp/"]', { timeout: 60000 });
+  await nw.click('details summary');
+  await nw.waitForSelector('#acct-addr');
+  assert.equal((await nw.locator('#acct-addr').textContent()).toLowerCase(), (await (await import('../core/chain.mjs')).makeReader(d.config).readStore(1)).owner.toLowerCase());
+  await noWallet.close();
+  await helperCtx.close();
+  console.log('· 금고 채우기 링크: 지갑 앱이 있는 지인이 /s/1/fund에서 한 번에 가게 1 금고에 넣음(받는 곳은 미러 설정), 지갑 없으면 지갑 앱 링크·가게 계정 주소');
+
+  // 계정 옮기기(명세 5.4, 작업기록 3.71·3.102): 가게가 주문 페이지 주소를 zo2.localhost로 바꿨다고 치고(보안 칸 mirrors, 손님 보호 대기 뒤 적용),
+  // 새 주소에서 옛 주소를 새 창으로 열어 이 손님 계정을 옮긴다(복사·붙여 넣기 없음).
   const newOrigin = d.url.replace('localhost', 'zo2.localhost');
-  await other.goto(`${newOrigin}/me/move-in`);
-  await other.click('#mk');
-  await other.waitForSelector('#code1', { timeout: 60000 });
-  const code1 = await other.locator('#code1').inputValue();
-  assert.match(code1, /^MOVE1\./);
-  page.on('dialog', (dlg) => dlg.accept());
+  const zo3 = d.url.replace('localhost', 'zo3.localhost');
+  const { makeReader } = await import('../core/chain.mjs');
+  const rd = makeReader(d.config);
+  const regCall = (fn, args) => sendCalls(bundler, d.storeOwner, [{ to: d.info.registry, data: encodeFunctionData({ abi: registryAbi, functionName: fn, args }) }], { paymaster: gasFundPaymaster(d.info.gasFund, 1, { clock: rd.now }) });
+  const links = (await rd.readStore(1)).security.active;
+  await regCall('setLinks', [1n, bytesToHex(new TextEncoder().encode(JSON.stringify({ ...links, mirrors: [d.url, newOrigin] })))]);
+  // 옛 주소는 가게가 적은 목록 가운데 적용 중인 주소로만 옮긴다(대기 중이면 아직 아니다)
   await page.goto(`${d.url}/me/move-out`);
-  await page.waitForSelector('#code1');
-  await page.fill('#code1', code1);
-  assert.match(await page.locator('#target').textContent(), /zo2\.localhost/);
-  await page.click('#sign');
-  await page.waitForSelector('#code2', { timeout: 120000 });
-  const code2 = await page.locator('#code2').inputValue();
-  await other.fill('#code2', code2);
-  await other.click('#finish');
+  await page.waitForSelector('.card .note', { timeout: 60000 });
+  assert.equal(await page.locator(`a[href^="${newOrigin}/me/move-in"]`).count(), 0, '대기 중인 새 주소로는 아직 옮기지 않는다');
+  const rpc = (method, params) => fetch(d.config.rpcs[0], { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) }).then((r) => r.json());
+  await rpc('evm_increaseTime', [7 * 24 * 3600 + 1]);
+  await rpc('evm_mine', []);
+  await new Promise((r) => setTimeout(r, 600)); // 로컬 번들러가 체인 시각에 시계를 맞춘다(scripts/alto-chain-clock.mjs)
+  assert.deepEqual((await rd.readStore(1)).security.active.mirrors, [d.url, newOrigin]);
+  const oldW = await page.evaluate(() => JSON.parse(localStorage.getItem('zo.wallet.customer.v1')));
+  // (가) 가게가 적지 않은 주소(zo3)가 옛 주소를 열면: 옛 주소가 옮기지 않고, 새 주소 화면에 까닭이 보인다
+  const fake = await page.context().newPage();
+  await addAuthenticator(fake);
+  fake.on('pageerror', (e) => errors.push('zo3: ' + e.message));
+  await fake.goto(`${zo3}/me/move-in`);
+  await fake.click('#mk');
+  await fake.waitForSelector('#open-old:not([disabled])', { timeout: 60000 });
+  assert.equal(await fake.locator('input[name="from"]').count(), 2, '가게가 적은 다른 주소 둘 가운데 고른다');
+  const [fakePop] = await Promise.all([fake.waitForEvent('popup'), fake.click('#open-old')]);
+  await fakePop.waitForSelector('.card .bad', { timeout: 60000 });
+  await fake.waitForFunction(() => /가게가 체인에 적은 주문 페이지 주소가 아니어서/.test(document.querySelector('#err')?.textContent || ''), null, { timeout: 30000 });
+  await fakePop.close();
+  await fake.close();
+  console.log('· 계정 옮기기(가): 가게가 적지 않은 주소가 옛 주소를 열면 옮기지 않고 까닭을 보임');
+  // (나) 옛 주소의 "다른 주소로 옮기기" → 가게가 적은 새 주소에서 시작 → 패스키 → 옛 주소 새 창에서 서명 → 새 창이 닫히고 새 주소에서 이어진다
+  await page.reload();
+  const start = page.locator(`a[href^="${newOrigin}/me/move-in"]`);
+  await start.waitFor({ timeout: 60000 });
+  const other = await page.context().newPage();
+  await addAuthenticator(other);
+  other.on('pageerror', (e) => errors.push('new origin: ' + e.message));
+  await other.goto(await start.getAttribute('href'));
+  await other.click('#mk');
+  await other.waitForSelector('#open-old:not([disabled])', { timeout: 60000 });
+  assert.ok((await other.locator('.card').textContent()).includes(`옛 주소: ${d.url}`), '가게가 적은 다른 주소가 하나면 그것이 옛 주소');
+  await other.screenshot({ path: `${shots}/9-move-new.png`, fullPage: true });
+  const [oldWin] = await Promise.all([other.waitForEvent('popup'), other.click('#open-old')]);
+  oldWin.on('pageerror', (e) => errors.push('old: ' + e.message));
+  const oldPk = await addAuthenticator(oldWin);
+  assert.ok(await copyPasskeys(pagePk, oldPk, 'localhost') > 0);
+  await oldWin.waitForSelector('#sign:not([disabled])', { timeout: 60000 });
+  assert.match(await oldWin.locator('.card').textContent(), /zo2\.localhost/);
+  await oldWin.screenshot({ path: `${shots}/9-move-old.png`, fullPage: true });
+  await Promise.all([oldWin.waitForEvent('close', { timeout: 120000 }), oldWin.click('#sign')]);
   await other.waitForURL(/\/me$/, { timeout: 60000 });
   await other.waitForSelector('table', { timeout: 60000 });
   assert.match(await other.locator('table').textContent(), /정산 완료/, '새 주소에서 옛 주문 기록이 보인다');
   const moved = await other.evaluate(() => JSON.parse(localStorage.getItem('zo.wallet.customer.v1')));
-  assert.equal(moved.address.toLowerCase(), w.address ? w.address.toLowerCase() : moved.address.toLowerCase());
-  const { relationOf } = (await import('../core/chain.mjs')).makeReader(d.config);
-  assert.ok((await relationOf(1, moved.address)) > 0, '단골 관계(정산 주문 수)가 그대로');
-  console.log('· 계정 옮기기: 새 주소에서 패스키 → 옛 주소에서 서명(가게 금고 대납) → 새 주소에서 옛 주문 기록·단골 관계가 그대로');
+  if (oldW.address) assert.equal(moved.address.toLowerCase(), oldW.address.toLowerCase());
+  assert.equal(moved.root, oldW.root, '씨앗(주문 코드의 바탕)을 함께 옮긴다');
+  assert.equal(await page.evaluate(() => localStorage.getItem('zo.wallet.customer.v1')), null, '옛 주소의 지갑 기록은 지운다');
+  assert.ok((await rd.relationOf(1, moved.address)) > 0, '단골 관계(정산 주문 수)가 그대로');
+  console.log('· 계정 옮기기(나): 옛 주소 → 가게가 적은 새 주소에서 패스키 → 옛 주소 새 창에서 서명(가게 금고 대납) → 새 주소에서 옛 주문 기록·단골 관계가 그대로');
 
   assert.deepEqual(errors, []);
   console.log('\n주문 페이지 흐름 통과 (화면:', shots + ')');

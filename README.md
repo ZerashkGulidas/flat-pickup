@@ -61,7 +61,7 @@ Flat Pickup is an open-source, zero-commission protocol that lets Korean restaur
 | ZeroAccountFactory | `0xbf020d967e207fa31e721fc57d5e4ee5c98d3d1c` |
 | StoreVault(가게 금고) | `0x6053cf0623c3f29d01bd8918b4153a7cb0e45104` |
 | EntryPoint v0.8 | `0x4337084D9E255Ff0702461CF8895CE9E3b5Ff108` |
-| 미러 묶음 | [release/flat-pickup-mirror.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip), 주문 페이지 빌드 해시 `0xd7f8499fb75b1764ea3b472620a1deee77ef9697bd2178243c98b4d3d58bf518` |
+| 미러 묶음 | [release/flat-pickup-mirror.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-mirror.zip), 주문 페이지 빌드 해시 `0xef6ba376e9ad728436526d723d0ae92286fe99c5b7bb5cdd03bb9371a4434ff7` |
 | 가게 감시 Worker 묶음 | [release/flat-pickup-watch.zip](https://github.com/ZerashkGulidas/flat-pickup/raw/main/release/flat-pickup-watch.zip) |
 | 손님 지침 지문 | [site/guide-fingerprints.json](https://github.com/ZerashkGulidas/flat-pickup/blob/main/site/guide-fingerprints.json), 각 가게 미러의 `/guide-fingerprints.json` |
 

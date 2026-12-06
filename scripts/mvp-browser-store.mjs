@@ -16,6 +16,7 @@ import { vaultAbi } from '../core/abi.mjs';
 import { ENTRY_POINT } from '../core/account.mjs';
 import { encodeBackup } from '../core/backup-code.mjs';
 import { keyPairFromSeed } from '../core/seal.mjs';
+import { addAuthenticator, copyPasskeys } from './browser-passkey.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const shots = process.env.ZO_SHOTS || path.join(ROOT, '..', 'tmp-shots');
@@ -23,16 +24,14 @@ const d = await startDev({ quiet: true });
 const browser = await chromium.launch();
 async function withPasskey(ctx) {
   const page = await ctx.newPage();
-  const cdp = await ctx.newCDPSession(page);
-  await cdp.send('WebAuthn.enable');
-  await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
+  page.passkey = await addAuthenticator(page);
   return page;
 }
 try {
   const errors = [];
   // 가게 위치(작업기록 3.73): 사장이 가게 안에서 "이 휴대폰 위치 쓰기"를 누른다(송도 어딘가)
   const SHOP = { latitude: 37.3921234, longitude: 126.6401234, accuracy: 25 };
-  const storeCtx = await browser.newContext({ viewport: { width: 400, height: 860 }, geolocation: SHOP, permissions: ['geolocation'] });
+  const storeCtx = await browser.newContext({ viewport: { width: 400, height: 860 }, geolocation: SHOP, permissions: ['geolocation', 'clipboard-read', 'clipboard-write'] });
   const store = await withPasskey(storeCtx);
   store.on('pageerror', (e) => errors.push('store: ' + e.message));
   store.on('dialog', (dlg) => dlg.accept());
@@ -359,6 +358,13 @@ try {
   await store.waitForFunction(() => /금고에 .*넣었습니다/.test(document.querySelector('#flash')?.textContent || ''), null, { timeout: 120000 });
   assert.ok((await reader.vaultOf(2)) > vBefore + 4n * 10n ** 16n, '금고가 늘었다');
   console.log('· 가게 관리: 가게 계정 주소로 ETH → "금고에 넣기"(인증 1번) → 금고 증가');
+  // 금고 채우기 링크 보내기(작업기록 3.102): 이 주소가 가게 2를 다루지 않으므로 가게가 적은 첫 주소의 /s/2/fund. 공유 창이 없으면 복사(막히면 주소를 보인다).
+  await store.click('#vault-share');
+  await store.waitForFunction(() => (document.querySelector('#vault-share-state')?.textContent || '').length > 0, null, { timeout: 10000 });
+  const shared = await store.locator('#vault-share-state').textContent();
+  const copiedUrl = /복사했습니다/.test(shared) ? await store.evaluate(() => navigator.clipboard.readText()).catch(() => null) : shared;
+  assert.match(String(copiedUrl), /\/s\/2\/fund$/);
+  console.log('· 가게 관리: 금고 채우기 링크 보내기(/s/2/fund)');
   // 가스 값 상한(작업기록 3.99): 지금 가스 값보다 낮게 직접 적으면 주문 화면 맨 위에 알림이 뜬다. 그래도 주인의 패스키 작업("올리기")은
   // 금고의 가격 상한에 막히지 않는다. 올리면 알림이 사라지고, "기본값으로 되돌리기"로 처음으로 돌아간다.
   await store.goto(`${d.url}/store/manage#caps`);
@@ -480,32 +486,60 @@ try {
   const restored = await store.evaluate(() => JSON.parse(localStorage.getItem('zo.wallet.store.v1')));
   assert.deepEqual([restored.root, restored.rootSource, restored.backedUp], [realRoot, 'backup', true]);
   console.log('· 가게: 복구 코드 넣기 → 체인의 주문 열쇠와 대조 → 주문 내용이 다시 보임');
-  // 가게 계정 옮기기(작업기록 3.71): 새 주소(zo2.localhost)로 주문 페이지를 옮겼다고 치고, 가게 계정을 새 주소의 패스키로 옮긴 뒤 그 주소를 가게 주소로 적는다.
-  const ctx2 = await browser.newContext({ viewport: { width: 400, height: 860 } });
-  const page2 = await withPasskey(ctx2);
-  page2.on('pageerror', (e) => errors.push('new origin: ' + e.message));
-  page2.on('dialog', (dlg) => dlg.accept());
-  await page2.route('**/mirror.json', (r) => r.fulfill({ json: generic })); // 가게번호 없는 공개 묶음 설정
+  // 가게 계정 옮기기(작업기록 3.71·3.102): 새 주소(zo2.localhost)로 주문 페이지를 옮겼다고 치고, 가게 계정을 새 주소의 패스키로 옮긴다.
+  // 복사·붙여 넣기 없이 새 주소가 옛 주소를 새 창으로 열고 창끼리 주고받는다. 새 주소는 아직 가게가 적은 주소 목록에 없다.
   const newOrigin = d.url.replace('localhost', 'zo2.localhost');
-  await page2.goto(`${newOrigin}/store/move-in`);
+  const zo3 = d.url.replace('localhost', 'zo3.localhost');
+  // (가) 목록에 없는 주소가 옛 주소를 열면(남이 보낸 링크): 옛 주소는 사장이 새 주소를 직접 적어야만 옮기고, 틀리게 적으면 옮기지 않는다.
+  const fake = await withPasskey(storeCtx);
+  fake.on('pageerror', (e) => errors.push('zo3: ' + e.message));
+  await fake.route('**/mirror.json', (r) => r.fulfill({ json: generic }));
+  await fake.goto(`${zo3}/store/move-in?from=${encodeURIComponent(d.url)}`);
+  await fake.click('#mk');
+  await fake.waitForSelector('#open-old:not([disabled])', { timeout: 60000 });
+  assert.equal(await fake.locator('#from').inputValue(), d.url, '링크의 옛 주소를 채워 둔다');
+  const [fakePop] = await Promise.all([fake.waitForEvent('popup'), fake.click('#open-old')]);
+  fakePop.on('pageerror', (e) => errors.push('old (zo3): ' + e.message));
+  await fakePop.waitForSelector('#typed', { timeout: 60000 });
+  await fakePop.waitForSelector('#sign:not([disabled])', { timeout: 60000 });
+  assert.match(await fakePop.locator('.card').textContent(), /zo3\.localhost/);
+  await fakePop.fill('#typed', 'evil.pages.dev');
+  await fakePop.click('#sign');
+  assert.match(await fakePop.locator('#err').textContent(), /다릅니다/);
+  await fakePop.close();
+  await fake.close();
+  console.log('· 계정 옮기기(가): 목록에 없는 주소가 옛 주소를 열면 새 주소를 직접 적게 하고, 다르게 적으면 옮기지 않음');
+  // (나) 옛 주소에서 시작: 사장이 옛 주소 화면에서 새 주소를 직접 적는다 → 새 주소 화면(옛 주소 채워짐) → 패스키 → 옛 주소 새 창 → 서명 한 번(주소 목록에 넣기 + 옮기기)
+  const page2 = await withPasskey(storeCtx);
+  page2.on('pageerror', (e) => errors.push('new origin: ' + e.message));
+  await page2.route('**/mirror.json', (r) => r.fulfill({ json: generic })); // 가게번호 없는 공개 묶음 설정
+  await page2.goto(`${d.url}/store/move-out`);
+  await page2.waitForSelector('#new-to', { timeout: 60000 });
+  await page2.fill('#new-to', newOrigin);
+  await page2.click('#go-new');
+  await page2.waitForURL(new RegExp(`^${newOrigin}/store/move-in`), { timeout: 30000 });
+  assert.equal(await page2.locator('#from').inputValue(), d.url);
   await page2.click('#mk');
-  await page2.waitForSelector('#code1', { timeout: 60000 });
-  const code1 = await page2.locator('#code1').inputValue();
-  await store.goto(`${d.url}/store/move-out`);
-  await store.fill('#code1', code1);
-  await store.click('#sign');
-  await store.waitForSelector('#code2', { timeout: 120000 });
-  await page2.fill('#code2', await store.locator('#code2').inputValue());
-  await page2.click('#finish');
+  await page2.waitForSelector('#open-old:not([disabled])', { timeout: 60000 });
+  const [oldWin] = await Promise.all([page2.waitForEvent('popup'), page2.click('#open-old')]);
+  oldWin.on('pageerror', (e) => errors.push('old: ' + e.message));
+  const oldPk = await addAuthenticator(oldWin);
+  assert.ok(await copyPasskeys(store.passkey, oldPk, 'localhost') > 0);
+  await oldWin.waitForSelector('#sign:not([disabled])', { timeout: 60000 });
+  assert.equal(await oldWin.locator('#typed').count(), 0, '옛 주소 화면에서 직접 적은 새 주소라 다시 적지 않는다');
+  assert.match(await oldWin.locator('.card').textContent(), /zo2\.localhost/);
+  await Promise.all([oldWin.waitForEvent('close', { timeout: 120000 }), oldWin.click('#sign')]);
+  assert.equal(await store.evaluate(() => localStorage.getItem('zo.wallet.store.v1')), null, '옛 주소의 지갑 기록은 지운다');
   await page2.waitForSelector('#claim-here', { timeout: 60000 });
-  console.log('· 가게 계정 옮기기: 새 주소에서 패스키 → 옛 주소에서 서명 → 새 주소에서 같은 가게(2) 화면, "이 주소를 이 가게 주소로 적기"');
-  // 가게 2는 이미 옛 미러 주소를 적었으므로(가게당 하나) 이 주소는 자동 연결되지 않는다. ① 가게가 적은 주소 목록에 넣고(7일 뒤)
+  const pendMove = (await reader.readStore(2)).security.pending;
+  assert.equal(pendMove?.mirrors?.[0], newOrigin, '옮기는 서명이 새 주소를 가게 주소 목록 앞에 넣었다(대기 뒤 적용)');
+  console.log('· 계정 옮기기(나): 옛 주소에서 새 주소 적기 → 새 주소에서 패스키 → 옛 주소 새 창에서 서명 한 번 → 새 주소에서 같은 가게(2) 화면, 옛 주소 기록 지움');
+  // 가게 2는 이미 옛 미러 주소를 적었으므로(가게당 하나) 이 주소는 자동 연결되지 않는다. ① "이 주소를 가게 주소로 적기"(주소 목록, 이 미러의 페이지 판)
   // ② 가게번호를 넣은 mirror.json으로 다시 올린다(여기서는 설정을 바꿔 흉내 낸다).
   const pinnedHref = await page2.locator('#mirror-config a[download="mirror.json"]').getAttribute('href');
   const pinnedCfg = await page2.evaluate(async (u) => (await fetch(u)).json(), pinnedHref);
   assert.equal(pinnedCfg.storeId, 2);
-  await page2.click('#claim-here');
-  for (let i = 0; i < 120 && (await reader.readStore(2)).security.pending?.mirrors?.[0] !== newOrigin; i++) await new Promise((r) => setTimeout(r, 1000));
+  await Promise.all([page2.waitForEvent('load', { timeout: 120000 }), page2.click('#claim-here')]);
   const moved = (await reader.readStore(2)).security;
   assert.equal(moved.pending?.mirrors?.[0], newOrigin, '가게가 적은 주소 목록 앞에 새 주소(7일 뒤 적용)');
   await page2.unroute('**/mirror.json');

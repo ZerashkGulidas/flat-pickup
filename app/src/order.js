@@ -12,10 +12,11 @@ import { walletStore, connect, deliveryCode, readFactoryAddressWith, checkWallet
 import { $, esc, won, kst, left, hm, loadConfig, hydratePhotos, photoTag, sellerFooter, busy, showErr } from './ui.js';
 import { optInputs, wireOptInputs } from './opts.js';
 import { mountAiPanel } from './ai-links.js';
-import { moveInPage, moveOutPage } from './move.js';
+import { moveInPage, moveOutPage, moveOutMissing } from './move.js';
 import { notifyNewOrder } from '../../core/alert.mjs';
 import { moneyLine, trustCard, fillTrust } from './trust.js';
 import { mountBackup, needsBackup } from './backup.js';
+import { fundPage } from './fund.js';
 
 const app = $('#app');
 let BRAND = {}; // 미러의 brand.json(loadConfig가 읽는다)
@@ -63,6 +64,7 @@ async function route() {
     if (p[0] === 's' && p[1] && !p[2]) return await storePage(config, reader, Number(p[1]));
     if (p[0] === 's' && p[2] === 'c') return await confirmPage(config, reader, Number(p[1]));
     if (p[0] === 's' && p[2] === 'o' && p[3]) return await statusPage(config, reader, Number(p[1]), Number(p[3]));
+    if (p[0] === 's' && p[2] === 'fund') return await fundPage(app, { config, reader, storeId: Number(p[1]) });
     // 계정 옮기기(작업기록 3.71): 옮겨 오는 중인 지갑은 옮기기 화면으로
     if (wallets.load()?.pendingMove && !(p[0] === 'me' && p[1] === 'move-in')) return location.replace('/me/move-in');
     if (p[0] === 'me' && p[1] === 'move-in') return moveInPage(app, { wallets, label: `${BRAND.name || location.hostname} 손님`, reader, config, onDone: () => location.replace('/me') });
@@ -472,12 +474,12 @@ async function statusPage(config, reader, storeId, orderId) {
 /** 이 미러의 가게 가운데 이 손님이 정산한 가게의 금고가 가스를 낸다(금고는 정산한 손님의 패스키 바꾸기만 대납한다). */
 async function moveOutCustomer(config, reader) {
   const w = wallets.load();
-  if (!w) { app.innerHTML = '<div class="card"><h1>다른 주소로 옮기기</h1><p>이 휴대폰에는 이 주소의 계정이 없습니다.</p></div>'; return; }
+  if (!w) return moveOutMissing(app, '이 휴대폰(이 브라우저)에는 이 주소의 계정이 없습니다. 이 주소에서 주문하던 브라우저에서 새 주소를 여세요.');
   const probe = await connect(config, reader, w);
   let storeId = null;
   for (const id of mirrorStores(config)) { try { if ((await reader.relationOf(id, probe.address)) > 0) { storeId = id; break; } } catch {} }
-  if (!storeId) { app.innerHTML = '<div class="card"><h1>다른 주소로 옮기기</h1><p>이 주소의 가게에서 음식을 받은(정산한) 주문이 있어야 옮길 수 있습니다. 주문 기록이 없으면 새 주소에서 새로 시작하면 됩니다.</p></div>'; return; }
-  moveOutPage(app, { wallets, acct: await connect(config, reader, w, { storeId }), storeId, who: 'customer', reader, config });
+  if (!storeId) return moveOutMissing(app, '이 주소의 가게에서 음식을 받은(정산한) 주문이 있어야 옮길 수 있습니다. 주문 기록이 없으면 새 주소에서 새로 시작하면 됩니다.');
+  return moveOutPage(app, { wallets, acct: await connect(config, reader, w, { storeId }), storeId, who: 'customer', reader, config });
 }
 
 // ---------- S5 내 주문 ----------
