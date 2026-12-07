@@ -96,22 +96,22 @@ description: 가게 사장이 자기 가게를 플랫픽업(수수료 0% 포장 
   - 안드로이드(크롬): 화면 아래 "다운로드 완료" 알림의 "열기"를 누르지 않는다. 파일은 "다운로드" 폴더에 있다.
   - 아이폰(사파리): "다운로드"를 누르면 파일 앱의 "다운로드" 폴더에 저장된다. 파일 앱에서 누르지 않는다.
 
-**② Cloudflare에서 Pages 프로젝트 만들기** (화면 이름은 2026-11-30 기준, 영어 화면)
-1. Cloudflare에 로그인한다(없으면 가입 화면 https://dash.cloudflare.com/sign-up 에서 이메일·비밀번호로 무료 가입하고 메일 확인). 로그인 뒤 바로가기 https://dash.cloudflare.com/?to=/:account/workers-and-pages 를 열면 3번 화면 바로 앞이다. 왼쪽 메뉴(휴대폰은 왼쪽 위 메뉴 버튼) "Compute (Workers)" 또는 "Workers & Pages"를 연다.
-2. "Create application"(만들기)을 누른다.
-3. **화면 맨 아래의 "Need to use the legacy Pages workflow? Continue to Pages" 링크를 누른다.** 같은 화면의 "Upload your static files"는 누르지 않는다. 그것은 Workers로 가는 다른 길이고, 주소가 `이름.계정이름.workers.dev`가 되어 계정 이름이 드러나며 주문 페이지가 돌지 않는다.
-4. Pages 화면에서 Git 연결("Import an existing Git repository")이 아닌 **직접 올리기("Upload assets"/"Use direct upload")의 "Get started"**를 누른다.
-5. 프로젝트 이름을 넣는다. 가게를 알아볼 수 있는 영문 소문자·숫자·하이픈(예: `haneulsol-chicken`). 사장 개인 이름은 넣지 않는다. 이 이름이 주소(`https://이름.pages.dev`)가 된다. "Create project"를 누른다.
+**② Cloudflare에서 Pages 프로젝트 만들기** (화면 이름은 2026-12-07 기준, 영어 화면)
+1. Cloudflare에 로그인한다(없으면 가입 화면 https://dash.cloudflare.com/sign-up 에서 이메일·비밀번호로 무료 가입하고 메일 확인).
+2. 로그인한 채로 바로가기 **https://dash.cloudflare.com/?to=/:account/pages/new/upload** 를 연다. "Deploy a site by uploading your project" 화면이 나오면 맞다. 메뉴에서 찾아 들어가지 않는다: "Workers & Pages"의 "Create application" 메뉴에는 이 화면으로 가는 항목이 없고, 그 메뉴의 "Upload your static files"는 Workers로 가는 다른 길이다(주소가 `이름.계정이름.workers.dev`가 되어 계정 이름이 드러나며 주문 페이지가 돌지 않는다).
+   - 바로가기가 안 열리면 https://dash.cloudflare.com/?to=/:account/workers-and-pages/create/pages 를 열어 "Drag and drop your files"의 "Get started"를 누른다(Git 연결 "Import an existing Git repository"가 아니다).
+   - 이미 다른 가게 미러를 올린 계정이면, 그 프로젝트 안에서 새로 올리지 않는다(그 가게 페이지가 덮어써진다). 늘 새 프로젝트를 만든다.
+3. "Project name"에 프로젝트 이름을 넣는다. 가게를 알아볼 수 있는 영문 소문자·숫자·하이픈(예: `haneulsol-chicken`). 사장 개인 이름은 넣지 않는다. 이 이름이 주소(`https://이름.pages.dev`)가 된다. "Create project"를 누른다.
 
 **③ zip 올리기**
-1. 올리기 칸에서 "select from computer"(또는 파일 선택)를 누르고 ①의 `flat-pickup-mirror.zip`을 고른다.
+1. 아래에 열리는 "Upload your project assets" 칸에서 "select from computer"(또는 파일 선택)를 누르고 ①의 `flat-pickup-mirror.zip`을 고른다.
    - 안드로이드: 파일 선택 창에서 "최근 파일"이나 왼쪽 메뉴의 "다운로드".
    - 아이폰: "파일 선택"(또는 "찾아보기") → 파일 앱 "다운로드" 폴더.
 2. Cloudflare가 zip을 스스로 풀어 파일 목록(약 17개)을 보여 준다. **이것은 정상이다**("압축을 풀지 않는다"는 사장이 미리 풀지 말라는 뜻이다).
 3. "Deploy site"(배포)를 누른다.
 
 **④ 확인** (사장에게 이렇게 확인받는다)
-- 배포가 끝난 화면의 주소가 **`.pages.dev`로 끝나는지** 본다. `workers.dev`로 끝나면 ②-3에서 잘못 들어간 것이다. 그 Worker를 지우고(Settings → Delete) ②부터 다시 한다.
+- 배포가 끝난 화면의 주소가 **`.pages.dev`로 끝나는지** 본다. `workers.dev`로 끝나면 ②-2에서 잘못 들어간 것이다. 그 Worker를 지우고(Settings → Delete) ②의 바로가기부터 다시 한다.
 - 이미 쓰인 이름이면 뒤에 글자가 붙는다. 화면에 보이는 실제 주소를 쓴다. `abc123.이름.pages.dev`처럼 앞에 글자가 더 붙은 주소는 배포마다 생기는 주소이므로 쓰지 않고 `이름.pages.dev`를 쓴다.
 - `https://이름.pages.dev/`를 연다. "상태: 배포 정상. 아직 이 미러에 연결된 가게가 없다"가 보이면 된다. 이 글을 읽는 AI가 웹 페이지를 열 수 있으면 직접 열어 이 문구를 확인한다.
 

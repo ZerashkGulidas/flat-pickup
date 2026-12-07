@@ -41,13 +41,13 @@ node scripts/build-mirror.mjs mirror.json 사진폴더
 
 **사장님: 대시보드에 zip 그대로 올리기(휴대폰으로도 된다, 작업기록 3.64)**. 사장님은 빌드하지 않고 공개 저장소의 미러 묶음 zip(`release/` 폴더, 가게번호 없음)을 받아 압축을 풀지 않고 올린다. 직접 빌드했으면 `mirror/dist` 안의 파일을 zip 하나로 묶는다.
 
-1. Cloudflare에 로그인한다(없으면 무료 가입). "Workers & Pages"(또는 "Compute (Workers)") → "Create application".
-2. 화면 맨 아래 "Need to use the legacy Pages workflow? Continue to Pages"를 누른다. 같은 화면의 "Upload your static files"는 Workers로 가는 다른 길이라 주소가 `workers.dev`가 되고 주문 페이지가 돌지 않는다.
-3. 직접 올리기("Upload assets"/"Use direct upload")의 "Get started" → 프로젝트 이름(영문 소문자·숫자·하이픈, 주소가 된다) → "Create project".
+1. Cloudflare에 로그인한다(없으면 무료 가입).
+2. 바로가기 `https://dash.cloudflare.com/?to=/:account/pages/new/upload`를 연다("Deploy a site by uploading your project"). "Workers & Pages"의 "Create application" 메뉴에는 이 화면으로 가는 항목이 없다(2026-12-07). 그 메뉴의 "Upload your static files"는 Workers로 가는 다른 길이라 주소가 `workers.dev`가 되고 주문 페이지가 돌지 않는다. 바로가기가 안 되면 `https://dash.cloudflare.com/?to=/:account/workers-and-pages/create/pages`의 "Drag and drop your files".
+3. 프로젝트 이름(영문 소문자·숫자·하이픈, 주소가 된다) → "Create project". 다른 가게 미러가 있는 계정이면 그 프로젝트에 올리지 않고 새 프로젝트를 만든다.
 4. zip을 고른다. Cloudflare가 zip을 풀어 파일 목록을 보여 주면 정상이다. "Deploy site".
 5. 주소가 `https://(프로젝트 이름).pages.dev`로 끝나는지 보고 연다. "아직 이 미러에 연결된 가게가 없다"가 보이면 된다.
 
-화면 이름은 2026-11-30 기준이다. 자세한 순서와 휴대폰에서 파일 고르는 법은 등록 도우미(공개 저장소 `skills/` 아래 `SKILL.md`) 2단계에 있다. Cloudflare가 직접 올리기를 없애면 Workers 정적 자산 → 함수 없는 정적 미러 순으로 대안을 고른다(작업기록 3.72).
+화면 이름은 2026-12-07 기준이다. 자세한 순서와 휴대폰에서 파일 고르는 법은 등록 도우미(공개 저장소 `skills/` 아래 `SKILL.md`) 2단계에 있다. Cloudflare가 직접 올리기를 없애면 Workers 정적 자산 → 함수 없는 정적 미러 순으로 대안을 고른다(작업기록 3.72).
 
 **명령줄(개발자)**
 
