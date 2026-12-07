@@ -50,7 +50,7 @@
     "nearScript": "https://github.com/ZerashkGulidas/flat-pickup/raw/main/skills/flat-pickup/near.mjs",
     "fingerprints": "https://github.com/ZerashkGulidas/flat-pickup/raw/main/site/guide-fingerprints.json"
   },
-  "registrationGuide": "https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup-register/SKILL.html",
+  "registrationGuide": "https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup-register/SKILL.html?v=56bad8f0",
   "docs": {
     "owner": "https://zerashkgulidas.github.io/flat-pickup/docs/사장_안내.html",
     "customer": "https://zerashkgulidas.github.io/flat-pickup/docs/손님_안내.html",

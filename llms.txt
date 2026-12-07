@@ -14,7 +14,7 @@
 
 ## AI 지침
 - [손님 지침](https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup/SKILL.html): 손님이 고른 가게의 같은 메뉴를 채널별로 비교하고 직주문 링크를 준다
-- [등록 도우미](https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup-register/SKILL.html): 사장이 가게를 혼자 등록하도록 돕는다
+- [등록 도우미](https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup-register/SKILL.html?v=56bad8f0): 사장이 가게를 혼자 등록하도록 돕는다
 
 ## 규칙
 - 다른 채널(배달앱) 가격은 손님이 그때 본 값으로만 비교하고 저장하지 않는다

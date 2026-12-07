@@ -21,10 +21,10 @@ Flat Pickup is an open-source, zero-commission protocol that lets Korean restaur
 **가장 쉬운 시작**: 쓰는 AI(Claude, ChatGPT, 제미나이 등)의 새 대화에 아래 한 줄을 붙여 넣고 보냅니다.
 
 ```text
-이 안내대로 우리 가게를 플랫픽업에 등록하도록 한 단계씩 이끌어 줘. 리허설 가상 가게로 시험해 보려는 거야: https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup-register/SKILL.html
+이 안내대로 우리 가게를 플랫픽업에 등록하도록 한 단계씩 이끌어 줘. 리허설 가상 가게로 시험해 보려는 거야: https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup-register/SKILL.html?v=56bad8f0
 ```
 
-사장이 하는 일은 네 가지입니다. 쓰는 AI에 [등록 도우미](https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup-register/SKILL.html) 주소를 주고 "이 안내대로 우리 가게 등록 도와줘"라고 말하면 AI가 이끕니다(설치할 것 없음, [붙여 넣기용 원문](https://raw.githubusercontent.com/ZerashkGulidas/flat-pickup/main/skills/flat-pickup-register/SKILL.md)). AI 없이 그대로 따라 해도 됩니다.
+사장이 하는 일은 네 가지입니다. 쓰는 AI에 [등록 도우미](https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup-register/SKILL.html?v=56bad8f0) 주소를 주고 "이 안내대로 우리 가게 등록 도와줘"라고 말하면 AI가 이끕니다(설치할 것 없음, [붙여 넣기용 원문](https://raw.githubusercontent.com/ZerashkGulidas/flat-pickup/main/skills/flat-pickup-register/SKILL.md?v=56bad8f0)). AI 없이 그대로 따라 해도 됩니다.
 
 1. 메뉴를 알려 줍니다(메뉴판 사진이나 메뉴·가격을 글로). AI가 메뉴·가격 초안을 만듭니다. 배달앱(배민 등) 화면 캡처나 배달앱 가격은 주지 않습니다(다른 채널 가격은 손님이 그때 본 값으로만 비교합니다).
 2. [Cloudflare 가입 화면](https://dash.cloudflare.com/sign-up)에서 무료 계정을 만듭니다(이메일·비밀번호, 실제 가게라면 가게 명의).
@@ -39,7 +39,7 @@ Flat Pickup is an open-source, zero-commission protocol that lets Korean restaur
 
 | 누구 | 읽을 것 |
 |---|---|
-| 가게 사장 | [사장 안내](https://zerashkgulidas.github.io/flat-pickup/docs/사장_안내.html), AI에 넣을 [등록 도우미](https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup-register/SKILL.html) |
+| 가게 사장 | [사장 안내](https://zerashkgulidas.github.io/flat-pickup/docs/사장_안내.html), AI에 넣을 [등록 도우미](https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup-register/SKILL.html?v=56bad8f0) |
 | 손님 | [손님 안내](https://zerashkgulidas.github.io/flat-pickup/docs/손님_안내.html), AI에 넣을 [손님 지침](https://zerashkgulidas.github.io/flat-pickup/skills/flat-pickup/SKILL.html)([붙여 넣기용](skills/instructions.txt)) |
 | 개발자 | [개발자 안내](https://zerashkgulidas.github.io/flat-pickup/docs/개발자_안내.html) |
 | 다른 AI 서비스·앱·POS 개발자 | [연동 안내](https://zerashkgulidas.github.io/flat-pickup/docs/연동_안내.html), 기계가 읽는 [`protocol.json`](https://zerashkgulidas.github.io/flat-pickup/protocol.json)·[`llms.txt`](https://zerashkgulidas.github.io/flat-pickup/llms.txt)·[`abi/`](abi/) |
